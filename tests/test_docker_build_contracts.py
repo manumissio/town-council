@@ -341,6 +341,22 @@ def test_example_grafana_credentials_are_labeled_local_only():
     assert "unsafe for reachable deployments" in example_environment
 
 
+@pytest.mark.parametrize("guide", ["README.md", "docs/OPERATIONS.md", "env/profiles/README.md"])
+def test_documented_dev_restarts_preserve_derived_records(guide: str) -> None:
+    commands = Path(guide).read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    restarts = []
+    for command in commands:
+        prefix, _, compose = command.partition("docker compose")
+        options, build, targets = compose.partition(" up -d --build")
+        if "docker-compose.dev.yml" not in options or not build:
+            continue
+        if not targets.strip() or {"api", "worker", "pipeline"}.intersection(targets.split()):
+            restarts.append(prefix.split())
+
+    assert restarts
+    assert all("STARTUP_PURGE_DERIVED=false" in assignments for assignments in restarts)
+
+
 def test_operator_docs_scope_dev_overlay_to_port_services():
     readme = Path("README.md").read_text(encoding="utf-8")
     operations = Path("docs/OPERATIONS.md").read_text(encoding="utf-8")
