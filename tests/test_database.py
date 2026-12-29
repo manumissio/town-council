@@ -206,6 +206,20 @@ def test_db_connect_requires_explicit_database_url(monkeypatch):
         models.db_connect()
 
 
+@pytest.mark.parametrize("scheme", ["postgresql", "postgresql+psycopg2", "postgresql+asyncpg"])
+def test_db_connect_preserves_postgresql_driver_and_options(monkeypatch, scheme):
+    from pipeline.model_runtime import db_connect_with
+
+    monkeypatch.setenv("DATABASE_URL", f"{scheme}://user:p%40ss@localhost/db?application_name=test")
+    engine = db_connect_with(create_engine)
+    try:
+        assert engine.driver == ("asyncpg" if scheme == "postgresql+asyncpg" else "psycopg2")
+        assert engine.url.password == "p@ss"
+        assert engine.url.query["application_name"] == "test"
+    finally:
+        engine.dispose()
+
+
 def test_db_connect_uses_postgresql_pooling(monkeypatch, mocker):
     import pipeline.models as models
 
@@ -217,7 +231,7 @@ def test_db_connect_uses_postgresql_pooling(monkeypatch, mocker):
     models.db_connect()
 
     create_engine_mock.assert_called_once_with(
-        database_url,
+        "postgresql+psycopg2://town-council:test@localhost/town_council",
         pool_size=10,
         max_overflow=20,
         pool_timeout=30,

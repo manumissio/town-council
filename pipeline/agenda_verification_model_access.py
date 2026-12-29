@@ -73,7 +73,7 @@ class AgendaVerificationQuery(Protocol):
 
 
 class AgendaVerificationSession(Protocol):
-    def execute(self, statement: Select[tuple[int, int]]) -> Iterable[tuple[int, int | None]]: ...
+    def execute(self, statement: Select[int, int | None]) -> Iterable[tuple[int, int | None]]: ...
 
     def query(self, *entities: object, **kwargs: object) -> AgendaVerificationQuery: ...
 
@@ -106,8 +106,9 @@ def _load_agenda_verification_models() -> AgendaVerificationModels:
 
 
 def agenda_document_links(session: AgendaVerificationSession, catalog_id: int) -> list[tuple[int, int | None]]:
-    statement = select(Document.event_id, Document.page_count).where(Document.catalog_id == catalog_id)
-    return list(session.execute(statement))
+    return list(
+        session.execute(select(Document.event_id, Document.page_count).where(Document.catalog_id == catalog_id))
+    )
 
 
 def lock_agenda_items(session: AgendaVerificationSession, catalog_id: int) -> list[AgendaItemRecord]:
