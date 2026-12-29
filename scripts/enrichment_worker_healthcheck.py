@@ -29,7 +29,7 @@ def main() -> int:
     except Exception as exc:
         failures.append(f"enrichment task registration probe failed: {exc}")
 
-    for module_name in ("sklearn", "spacy", "pytextrank"):
+    for module_name in ("sklearn", "spacy"):
         probe = subprocess.run(
             [sys.executable, "-c", f"import {module_name}"],
             check=False,

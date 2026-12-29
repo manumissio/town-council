@@ -1,6 +1,6 @@
 # Performance
 
-Last updated: 2026-08-13
+Last updated: 2026-12-29
 
 This page describes how to interpret and reproduce performance evidence for local Docker runs.
 For operational troubleshooting and sorting diagnostics, use `docs/OPERATIONS.md`.
@@ -61,7 +61,7 @@ Current state:
 
 Interpretation:
 - The API is now slim because semantic ML runtime moved into the internal `semantic` service.
-- The main live Celery worker is now slimmer because table-heavy dependencies moved into the dedicated NLP image, while `spacy`, `pytextrank`, and `scikit-learn` intentionally stayed in the core image because current worker code paths still require them.
+- The batch worker carries the table extraction tools, spaCy, and scikit-learn. The live worker does not need them.
 - Docker storage pressure is now driven more by persistent local data volumes and accumulated build cache than by API image bloat.
 
 ## End-to-end pipeline profiling
@@ -470,7 +470,6 @@ docker compose run --rm pipeline pytest ../tests/test_benchmarks.py -q
 
 | Benchmark | Mean | Throughput |
 | :--- | ---: | ---: |
-| `test_benchmark_orjson_serialization` | 17.53 us | 57.04 K ops/s |
 | `test_benchmark_standard_json_serialization` | 168.55 us | 5.93 K ops/s |
 | `test_benchmark_regex_extraction` | 766.74 us | 1.30 K ops/s |
 
