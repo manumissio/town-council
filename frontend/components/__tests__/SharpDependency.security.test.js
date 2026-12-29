@@ -5,7 +5,7 @@ import path from "node:path";
 
 const NEXT_VERSION = "16.4.5";
 const PATCHED_SHARP_VERSION = "0.35.5";
-const PATCHED_SELECTOR_PARSER_VERSION = "6.1.5";
+const PATCHED_SELECTOR_PARSER_VERSION = "6.1.6";
 const ROOT_DEPENDENCY_SECTIONS = [
   "dependencies",
   "devDependencies",
