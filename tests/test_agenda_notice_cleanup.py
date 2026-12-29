@@ -173,9 +173,10 @@ def test_empty_replacement_removes_old_rows_and_updates_agenda_hash() -> None:
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        catalog = Catalog(url_hash="notice-test", agenda_items_hash="old-hash")
+        catalog = Catalog(url_hash="notice-test", agenda_items_hash="old-hash",
+                          content="MEETING CANCELED\nNOTICE OF CANCELLATION\nPage 1 of 1")
         event = Event(name="Council meeting", place=Place(name="Test City", state="CA", ocd_division_id="test-city"))
-        session.add_all([catalog, event])
+        session.add(Document(catalog=catalog, event=event, place=event.place))
         session.flush()
         session.add(AgendaItem(
             ocd_id="old-notice", catalog_id=catalog.id, event_id=event.id,

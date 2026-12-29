@@ -15,7 +15,6 @@ from pipeline.agenda_resolver import has_viable_structured_agenda_source, resolv
 from pipeline.agenda_service import (
     AgendaReplacementInconclusiveError,
     persist_agenda_items,
-    require_confirmed_agenda_replacement,
 )
 from pipeline.db_session import db_session
 from pipeline.laserfiche_error_pages import classify_catalog_bad_content
@@ -164,7 +163,6 @@ def persist_segmented_agenda(
     doc: Document,
     items_data: list[dict[str, Any]],
 ) -> str:
-    require_confirmed_agenda_replacement(catalog, items_data)
     created_items = persist_agenda_items(session, catalog.id, doc.event_id, items_data)
     if created_items:
         catalog.agenda_segmentation_status = "complete"

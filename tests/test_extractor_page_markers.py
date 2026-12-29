@@ -1,6 +1,12 @@
 from pipeline.extractor import inject_page_markers
 
 
+def test_blank_packets_remain_empty_but_partial_packets_keep_page_numbers():
+    assert inject_page_markers(["", ""], "formfeed") == ""
+    assert inject_page_markers(["", "<p></p>", ""], "div_page") == ""
+    assert inject_page_markers(["", "Text"], "formfeed") == "[PAGE 1]\n\n[PAGE 2]\nText"
+
+
 def test_inject_page_markers_formfeed_labels_first_chunk_as_page_1():
     pages = ["<p>page1</p>", "<p>page2</p>"]
     out = inject_page_markers(pages, mode="formfeed")

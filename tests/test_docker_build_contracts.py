@@ -21,7 +21,7 @@ ACTIVE_REQUIREMENT_PATHS = (
 SHARED_EXACT_CONSTRAINTS = {
     "beautifulsoup4": "4.15.0",
     "celery": "5.6.3",
-    "fastapi": "0.149.0",
+    "fastapi": "0.162.0",
     "httpx": "0.28.1",
     "meilisearch": "0.43.0",
     "prometheus-client": "0.26.0",
@@ -341,6 +341,22 @@ def test_example_grafana_credentials_are_labeled_local_only():
     assert "unsafe for reachable deployments" in example_environment
 
 
+@pytest.mark.parametrize("guide", ["README.md", "docs/OPERATIONS.md", "env/profiles/README.md"])
+def test_documented_dev_restarts_preserve_derived_records(guide: str) -> None:
+    commands = Path(guide).read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    restarts = []
+    for command in commands:
+        prefix, _, compose = command.partition("docker compose")
+        options, build, targets = compose.partition(" up -d --build")
+        if "docker-compose.dev.yml" not in options or not build:
+            continue
+        if not targets.strip() or {"api", "worker", "pipeline"}.intersection(targets.split()):
+            restarts.append(prefix.split())
+
+    assert restarts
+    assert all("STARTUP_PURGE_DERIVED=false" in assignments for assignments in restarts)
+
+
 def test_operator_docs_scope_dev_overlay_to_port_services():
     readme = Path("README.md").read_text(encoding="utf-8")
     operations = Path("docs/OPERATIONS.md").read_text(encoding="utf-8")
@@ -413,7 +429,7 @@ def test_dependency_audit_and_pgvector_constraints_remain_explicit() -> None:
         Path("pipeline/requirements.txt"),
         Path("semantic_service/requirements.txt"),
     ):
-        assert "pgvector>=0.5.0" in _requirement_directives(requirements_path)
+        assert "pgvector>=0.5.1" in _requirement_directives(requirements_path)
 
 
 def test_semantic_cpu_constraint_uses_patched_matching_upstream_version() -> None:
@@ -603,7 +619,7 @@ def test_batch_pdf_parser_uses_patched_pypdf():
     ]
 
     assert pypdf_requirement_paths == [batch_requirements_path]
-    assert batch_pypdf_requirements == ["pypdf==6.21.2"]
+    assert batch_pypdf_requirements == ["pypdf==7.2.0"]
 
 
 def test_bootstrap_and_runbook_use_semantic_image_for_semantic_artifacts():

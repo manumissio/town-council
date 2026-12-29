@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from importlib import import_module
-from typing import Any, Callable, NamedTuple, Protocol, Sequence
+from typing import Any, Callable, NamedTuple, Protocol
 
+from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.sql import Select
+
+from pipeline.model_records import AgendaItem, Document
 
 
 class AgendaCatalogRecord(Protocol):
     agenda_items_hash: str | None
     location: str | None
     content: str | None
-    agenda_items: Sequence[AgendaItemRecord]
 
 
 class AgendaItemRecord(Protocol):
+    event_id: int
+    legistar_matter_id: int | None
     id: int | None
     catalog_id: int | None
     order: int | None
@@ -53,6 +59,10 @@ class CatalogFactory(Protocol):
 
 
 class AgendaVerificationQuery(Protocol):
+    def populate_existing(self) -> AgendaVerificationQuery: ...
+
+    def with_for_update(self) -> AgendaVerificationQuery: ...
+
     def filter(self, *_criteria: object) -> AgendaVerificationQuery: ...
 
     def filter_by(self, **kwargs: object) -> AgendaVerificationQuery: ...
@@ -63,6 +73,8 @@ class AgendaVerificationQuery(Protocol):
 
 
 class AgendaVerificationSession(Protocol):
+    def execute(self, statement: Select[tuple[int, int]]) -> Iterable[tuple[int, int | None]]: ...
+
     def query(self, *entities: object, **kwargs: object) -> AgendaVerificationQuery: ...
 
     def add(self, _instance: object) -> None: ...
@@ -93,9 +105,24 @@ def _load_agenda_verification_models() -> AgendaVerificationModels:
     )
 
 
-def delete_agenda_items_for_catalog(db_session: AgendaVerificationSession, *, catalog_id: int) -> None:
-    models = _load_agenda_verification_models()
-    db_session.query(models.agenda_item).filter_by(catalog_id=catalog_id).delete()
+def agenda_document_links(session: AgendaVerificationSession, catalog_id: int) -> list[tuple[int, int | None]]:
+    statement = select(Document.event_id, Document.page_count).where(Document.catalog_id == catalog_id)
+    return list(session.execute(statement))
+
+
+def lock_agenda_items(session: AgendaVerificationSession, catalog_id: int) -> list[AgendaItemRecord]:
+    return session.query(AgendaItem).filter_by(catalog_id=catalog_id).populate_existing().with_for_update().all()
+
+
+def delete_inspected_agenda_items(
+    session: AgendaVerificationSession,
+    catalog_id: int,
+    existing: list[AgendaItemRecord],
+) -> None:
+    # A concurrent insert was never checked for votes or matter links.
+    session.query(AgendaItem).filter_by(catalog_id=catalog_id).filter(
+        AgendaItem.id.in_([row.id for row in existing])
+    ).delete()
 
 
 def build_agenda_item_record(
