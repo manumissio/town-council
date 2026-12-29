@@ -48,7 +48,9 @@ def _check_replacement(
     page_counts: set[int],
     items_data: Sequence[AgendaItemPayload] | None,
 ) -> None:
-    if any(row.votes is not None or row.raw_history is not None or row.legistar_matter_id is not None for row in existing):
+    if any(
+        row.votes is not None or row.raw_history is not None or row.legistar_matter_id is not None for row in existing
+    ):
         raise AgendaReplacementInconclusiveError(
             "Agenda replacement is inconclusive; existing votes, history or matter links were preserved."
         )
@@ -76,7 +78,11 @@ def persist_agenda_items(
     catalog = load_catalog_for_agenda_hash(session, catalog_id=catalog_id)
     links = agenda_document_links(session, catalog_id)
     existing = lock_agenda_items(session, catalog_id)
-    if catalog is None or {owner for owner, _ in links} != {event_id} or any(row.event_id != event_id for row in existing):
+    if (
+        catalog is None
+        or {owner for owner, _ in links} != {event_id}
+        or any(row.event_id != event_id for row in existing)
+    ):
         raise AgendaReplacementInconclusiveError("Agenda replacement requires one matching meeting.")
     _check_replacement(catalog, existing, {count for _, count in links if count is not None}, items_data)
     if existing:

@@ -115,7 +115,9 @@ def lock_agenda_items(session: AgendaVerificationSession, catalog_id: int) -> li
 
 
 def delete_inspected_agenda_items(
-    session: AgendaVerificationSession, catalog_id: int, existing: list[AgendaItemRecord],
+    session: AgendaVerificationSession,
+    catalog_id: int,
+    existing: list[AgendaItemRecord],
 ) -> None:
     # A concurrent insert was never checked for votes or matter links.
     session.query(AgendaItem).filter_by(catalog_id=catalog_id).filter(
