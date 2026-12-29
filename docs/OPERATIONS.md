@@ -1,6 +1,6 @@
 # Operations Runbook
 
-Last updated: 2026-10-27
+Last updated: 2026-12-28
 
 ## Core workflow
 
@@ -49,7 +49,7 @@ mlx_lm.server --model mlx-community/gemma-3-text-4b-it-4bit --host 127.0.0.1 --p
 # terminal 2
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   postgres redis meilisearch tika semantic semantic-worker
-docker compose --env-file .env --env-file env/profiles/m5_mlx_conservative.env \
+STARTUP_PURGE_DERIVED=false docker compose --env-file .env --env-file env/profiles/m5_mlx_conservative.env \
   -f docker-compose.yml -f docker-compose.dev.yml up -d --build --no-deps \
   worker api pipeline frontend ingress
 docker compose exec -T worker python scripts/worker_healthcheck.py
@@ -71,7 +71,7 @@ deployment key matches and otherwise uses the direct peer.
 Verify the ingress contract after Docker or proxy changes:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
+STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   ingress frontend api
 curl -fsS http://localhost:3000/
 docker compose ps ingress frontend api
@@ -636,7 +636,7 @@ docker compose exec -T postgres psql -U town_council -d town_council_db \
       from information_schema.columns
       where table_schema = 'public' and data_type like 'timestamp%'
       order by table_name, ordinal_position"
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
 Every migrated timestamp must report `timestamp with time zone`. Generated
@@ -1942,7 +1942,7 @@ Notes:
 
 1. Enable HTTP backend:
 ```bash
-LOCAL_AI_BACKEND=http docker compose \
+LOCAL_AI_BACKEND=http STARTUP_PURGE_DERIVED=false docker compose \
   -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build worker api pipeline inference
 ```
@@ -1956,7 +1956,7 @@ LOCAL_AI_BACKEND=http docker compose \
 ```
 4. If parity or SLOs regress, rollback immediately:
 ```bash
-LOCAL_AI_BACKEND=inprocess WORKER_CONCURRENCY=1 WORKER_POOL=solo docker compose \
+LOCAL_AI_BACKEND=inprocess WORKER_CONCURRENCY=1 WORKER_POOL=solo STARTUP_PURGE_DERIVED=false docker compose \
   -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build worker api pipeline
 ```
@@ -2010,7 +2010,7 @@ mlx_lm.server --model mlx-community/gemma-3-text-4b-it-4bit --host 127.0.0.1 --p
 # terminal 2
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   postgres redis meilisearch tika semantic semantic-worker
-docker compose --env-file .env --env-file env/profiles/m5_mlx_conservative.env \
+STARTUP_PURGE_DERIVED=false docker compose --env-file .env --env-file env/profiles/m5_mlx_conservative.env \
   -f docker-compose.yml -f docker-compose.dev.yml up -d --build --no-deps \
   worker api pipeline frontend ingress
 docker compose exec -T worker python scripts/worker_healthcheck.py
@@ -2024,7 +2024,7 @@ mlx_lm.server --model mlx-community/gemma-3-text-4b-it-4bit --host 127.0.0.1 --p
 # terminal 2
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   postgres redis meilisearch tika semantic semantic-worker
-docker compose --env-file .env --env-file env/profiles/m5_mlx_balanced.env \
+STARTUP_PURGE_DERIVED=false docker compose --env-file .env --env-file env/profiles/m5_mlx_balanced.env \
   -f docker-compose.yml -f docker-compose.dev.yml up -d --build --no-deps \
   worker api pipeline frontend ingress
 docker compose exec -T worker python scripts/worker_healthcheck.py
@@ -2032,14 +2032,14 @@ docker compose exec -T worker python scripts/worker_healthcheck.py
 
 M5 conservative baseline:
 ```bash
-docker compose --env-file .env --env-file env/profiles/m5_conservative.env \
+STARTUP_PURGE_DERIVED=false docker compose --env-file .env --env-file env/profiles/m5_conservative.env \
   -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   inference worker api pipeline frontend ingress
 ```
 
 Desktop balanced:
 ```bash
-docker compose --env-file .env --env-file env/profiles/desktop_balanced.env \
+STARTUP_PURGE_DERIVED=false docker compose --env-file .env --env-file env/profiles/desktop_balanced.env \
   -f docker-compose.yml -f docker-compose.dev.yml up -d --build \
   inference worker api pipeline frontend ingress
 ```
@@ -2081,7 +2081,7 @@ same 270M model.
 ```bash
 LOCAL_AI_BACKEND=http LOCAL_AI_HTTP_MODEL=gemma-3-270m-custom \
   LOCAL_AI_HTTP_PROFILE=conservative WORKER_CONCURRENCY=3 WORKER_POOL=prefork \
-  docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build inference worker api pipeline
 ./scripts/run_ab_eval.sh --arm A --catalog-file experiments/ab_catalogs_v1.txt --run-id A_run1
 python scripts/collect_ab_results.py --run-id A_run1
@@ -2091,7 +2091,7 @@ python scripts/collect_ab_results.py --run-id A_run1
 ```bash
 LOCAL_AI_BACKEND=http LOCAL_AI_HTTP_MODEL=gemma-3-270m-custom \
   LOCAL_AI_HTTP_PROFILE=balanced WORKER_CONCURRENCY=3 WORKER_POOL=prefork \
-  docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build inference worker api pipeline
 ./scripts/run_ab_eval.sh --arm B --catalog-file experiments/ab_catalogs_v1.txt --run-id B_run1
 python scripts/collect_ab_results.py --run-id B_run1
@@ -2166,7 +2166,7 @@ Arm A (control):
 ```bash
 LOCAL_AI_BACKEND=http LOCAL_AI_HTTP_MODEL=gemma-3-270m-custom \
   LOCAL_AI_HTTP_PROFILE=conservative WORKER_CONCURRENCY=3 WORKER_POOL=prefork \
-  docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build inference worker api pipeline
 ./scripts/run_ab_eval.sh --arm A --catalog-file experiments/ab_catalogs_v1.txt --run-id gemma4_ab_control --arm-model gemma-3-270m-custom
 python scripts/collect_ab_results.py --run-id gemma4_ab_control
@@ -2179,7 +2179,7 @@ Arm B (treatment):
 ```bash
 LOCAL_AI_BACKEND=http LOCAL_AI_HTTP_MODEL=gemma4:e2b \
   LOCAL_AI_HTTP_PROFILE=conservative WORKER_CONCURRENCY=3 WORKER_POOL=prefork \
-  docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  STARTUP_PURGE_DERIVED=false docker compose -f docker-compose.yml -f docker-compose.dev.yml \
   up -d --build inference worker api pipeline
 ./scripts/run_ab_eval.sh --arm B --catalog-file experiments/ab_catalogs_v1.txt --run-id gemma4_ab_treatment --arm-model gemma4:e2b
 python scripts/collect_ab_results.py --run-id gemma4_ab_treatment

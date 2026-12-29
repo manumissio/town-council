@@ -24,6 +24,7 @@ TIKA_SERVER_ENDPOINT = os.getenv('TIKA_SERVER_ENDPOINT', 'http://tika:9998')
 EXTRACTION_RETRY_ATTEMPTS = 3
 OCR_STRATEGY_NO_OCR = "no_ocr"
 OCR_STRATEGY_OCR_ONLY = "ocr_only"
+PAGE_MARKER_LINE = re.compile(r"^\[PAGE \d+\]$", re.MULTILINE)
 
 logger = logging.getLogger(__name__)
 
@@ -54,25 +55,20 @@ def inject_page_markers(pages: list[str], mode: str) -> str:
         clean = _strip_tags(pages[0]).strip()
         return f"[PAGE 1]\n{clean}".strip() if clean else ""
 
-    chunks: list[str] = []
+    preamble = ""
     if mode == "div_page":
         preamble = _strip_tags(pages[0]).strip()
-        if preamble:
-            chunks.append(preamble)
-        for page_num, page_text in enumerate(pages[1:], start=1):
-            clean_page = _strip_tags(page_text).strip()
-            if clean_page:
-                chunks.append(f"[PAGE {page_num}]\n{clean_page}")
-        return "\n\n".join(chunks).strip()
+        pages = pages[1:]
+    elif mode != "formfeed":
+        raise ValueError(f"Unknown page marker mode: {mode}")
 
-    if mode == "formfeed":
-        for page_num, page_text in enumerate(pages, start=1):
-            clean_page = _strip_tags(page_text).strip()
-            if clean_page:
-                chunks.append(f"[PAGE {page_num}]\n{clean_page}")
-        return "\n\n".join(chunks).strip()
-
-    raise ValueError(f"Unknown page marker mode: {mode}")
+    # An unreadable attachment still counts against a one-page cancellation notice.
+    cleaned = [_strip_tags(page).strip() for page in pages]
+    if not preamble and not any(cleaned):
+        return ""
+    chunks = [preamble] if preamble else []
+    chunks.extend(f"[PAGE {number}]\n{page}".rstrip() for number, page in enumerate(cleaned, 1))
+    return "\n\n".join(chunks)
 
 def is_safe_path(path):
     """
@@ -202,15 +198,15 @@ def extract_text(file_path, *, ocr_fallback_enabled=None, min_chars_threshold=No
 
     # Fast path: try digital text layer only.
     no_ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_NO_OCR)
-    if no_ocr_text and len(no_ocr_text) >= min_chars_threshold:
+    # Empty scans contribute page markers but no readable digital text.
+    if not ocr_fallback_enabled:
+        return postprocess_extracted_text(no_ocr_text)
+    digital_chars = sum(len(page.strip()) for page in PAGE_MARKER_LINE.split(no_ocr_text))
+    if no_ocr_text and digital_chars >= min_chars_threshold:
         return postprocess_extracted_text(no_ocr_text)
 
-    # Slow fallback: if enabled and the digital layer was empty/too short, retry with OCR.
-    if ocr_fallback_enabled:
-        ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_OCR_ONLY)
-        return postprocess_extracted_text(ocr_text or no_ocr_text)
-
-    return postprocess_extracted_text(no_ocr_text)
+    ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_OCR_ONLY)
+    return postprocess_extracted_text(ocr_text or no_ocr_text)
 
 def extract_content():
     """
