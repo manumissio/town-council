@@ -8,9 +8,11 @@ from pipeline.agenda_verification_model_access import (
     AgendaCatalogRecord,
     AgendaItemRecord,
     AgendaVerificationSession,
+    agenda_document_links,
     build_agenda_item_record,
-    delete_agenda_items_for_catalog,
+    delete_inspected_agenda_items,
     load_catalog_for_agenda_hash,
+    lock_agenda_items,
 )
 from pipeline.summary_freshness import compute_agenda_items_hash
 
@@ -23,7 +25,7 @@ INCONCLUSIVE_AGENDA_REPLACEMENT_ERROR: Final = (
 
 
 class AgendaReplacementInconclusiveError(RuntimeError):
-    """An empty proposal is not evidence for deleting previously stored business."""
+    """The proposed replacement cannot safely supersede stored business."""
 
 
 class OcdIdGenerator(Protocol):
@@ -40,11 +42,16 @@ class AgendaItemPayload(TypedDict, total=False):
     legistar_matter_id: int | None
 
 
-def require_confirmed_agenda_replacement(
+def _check_replacement(
     catalog: AgendaCatalogRecord,
+    existing: Sequence[AgendaItemRecord],
     items_data: Sequence[AgendaItemPayload] | None,
 ) -> None:
-    if any((agenda.get("title") or "").strip() for agenda in items_data or ()) or not catalog.agenda_items:
+    if any(row.votes is not None or row.raw_history is not None or row.legistar_matter_id is not None for row in existing):
+        raise AgendaReplacementInconclusiveError(
+            "Agenda replacement is inconclusive; existing votes, history or matter links were preserved."
+        )
+    if not existing or any((agenda.get("title") or "").strip() for agenda in items_data or ()):
         return
     if not is_cancellation_only_notice(catalog.content or ""):
         raise AgendaReplacementInconclusiveError(INCONCLUSIVE_AGENDA_REPLACEMENT_ERROR)
@@ -65,7 +72,14 @@ def persist_agenda_items(
     """
     Replace agenda rows for a catalog and return the newly created agenda items.
     """
-    delete_agenda_items_for_catalog(session, catalog_id=catalog_id)
+    catalog = load_catalog_for_agenda_hash(session, catalog_id=catalog_id)
+    links = agenda_document_links(session, catalog_id)
+    existing = lock_agenda_items(session, catalog_id)
+    if catalog is None or {owner for owner, _ in links} != {event_id} or any(row.event_id != event_id for row in existing):
+        raise AgendaReplacementInconclusiveError("Agenda replacement requires one matching meeting.")
+    _check_replacement(catalog, existing, items_data)
+    if existing:
+        delete_inspected_agenda_items(session, catalog_id, existing)
 
     created_items: list[AgendaItemRecord] = []
     for agenda_item_payload in items_data or ():
@@ -89,8 +103,6 @@ def persist_agenda_items(
         session.add(agenda_item)
         created_items.append(agenda_item)
 
-    catalog = load_catalog_for_agenda_hash(session, catalog_id=catalog_id)
-    if catalog is not None:
-        catalog.agenda_items_hash = compute_agenda_items_hash(created_items)
+    catalog.agenda_items_hash = compute_agenda_items_hash(created_items)
 
     return created_items

@@ -1,6 +1,6 @@
 # Town Council Pipeline Guide
 
-Last updated: 2026-10-27
+Last updated: 2026-12-28
 
 ## 1) Purpose and Boundaries
 
@@ -160,10 +160,14 @@ This check does not validate unsupported pagination formats or an unmarked
 partial source. Cancellation mentions alone do not cancel a live agenda;
 standalone canceled/cancelled headings are excluded only as candidates.
 
-Confirmed cancellation results replace old agenda rows and update their hash in
-the task, worker, and maintenance paths. Empty or whitespace-only proposals on
-other sources with existing rows raise an inconclusive-extraction error before
-deleting rows or changing their hash. The existing task wrapper may record that
+Before replacing an agenda, the task, worker, and maintenance paths check that
+all document links and stored items point to the same meeting. If ownership is
+unclear or any item has votes, raw history, or a Legistar matter link, the
+refresh stops. Even a confirmed cancellation cannot erase that evidence.
+
+Only a cancellation notice can clear an existing agenda with an empty result.
+When replacement stops, the stored rows and their hash stay intact.
+The existing task wrapper may record that
 failed attempt and retry; it does not mark the catalog empty or remove its old
 business. Normal and maintenance backfills record the failure for that catalog
 and continue to the next selected record. New catalogs without stored rows can

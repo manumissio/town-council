@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from pipeline.agenda_extraction_fallback import run_agenda_extraction_pipeline
 from pipeline.agenda_resolver import resolve_agenda_items
 from pipeline.agenda_resolver_contracts import AgendaExtractor
+from pipeline.agenda_service import AgendaReplacementInconclusiveError, persist_agenda_items
 from pipeline import agenda_segmentation_maintenance, agenda_worker, indexer, llm, task_runtime, tasks
 from pipeline.models import AgendaItem, Catalog, Document, Event, Place
 from pipeline.task_agenda_segmentation import run_segment_agenda_task_family
@@ -168,11 +169,70 @@ def backfill_catalogs(db_session: Session, stored_agenda: tuple[Catalog, Documen
     return catalog, cancellation, business
 
 
+@pytest.mark.parametrize("protected", [
+    {"votes": {"source": "manual"}}, {"votes": {"source": "legistar"}},
+    {"raw_history": "Recorded vote"}, {"legistar_matter_id": 42},
+])
+@pytest.mark.parametrize("proposal", [[], [{"title": BUSINESS_TITLE}]])
+def test_replacement_preserves_protected_rows(
+    db_session: Session, stored_agenda: tuple[Catalog, Document], protected: dict, proposal: list[dict],
+) -> None:
+    catalog, document = stored_agenda
+    document.page_count = 1
+    row = AgendaItem(catalog_id=catalog.id, event_id=document.event_id, title="Prior business", **protected)
+    db_session.add(row)
+    db_session.commit()
+    original_id = row.id
+    with pytest.raises(AgendaReplacementInconclusiveError):
+        persist_agenda_items(db_session, catalog.id, document.event_id, proposal)
+    db_session.expire_all()
+    retained = db_session.get(AgendaItem, original_id)
+    assert {field: getattr(retained, field) for field in protected} == protected
+    assert len(catalog.agenda_items) == 2
+    assert catalog.agenda_items_hash == "stale-hash"
+
+
+@pytest.mark.parametrize("owner", ["missing", "first", "second", "wrong", "old_row"])
+def test_replacement_requires_one_matching_event(
+    db_session: Session, stored_agenda: tuple[Catalog, Document], owner: str,
+) -> None:
+    catalog, document = stored_agenda
+    other = Event(name="Special meeting", place=document.place)
+    db_session.add(other)
+    db_session.flush()
+    event_id = document.event_id
+    if owner == "missing":
+        db_session.delete(document)
+    elif owner in {"first", "second"}:
+        db_session.add(Document(catalog_id=catalog.id, place_id=document.place_id, event_id=other.id))
+    elif owner == "old_row":
+        catalog.agenda_items[0].event_id = other.id
+    if owner in {"wrong", "second"}:
+        event_id = other.id
+    db_session.commit()
+    with pytest.raises(AgendaReplacementInconclusiveError):
+        persist_agenda_items(db_session, catalog.id, event_id, [{"title": BUSINESS_TITLE}])
+    db_session.expire_all()
+    assert [row.title for row in catalog.agenda_items] == ["City of Test City"]
+    assert catalog.agenda_items_hash == "stale-hash"
+
+
+def test_two_links_to_same_event_allow_refresh(db_session: Session, stored_agenda: tuple[Catalog, Document]) -> None:
+    catalog, document = stored_agenda
+    db_session.add(Document(catalog_id=catalog.id, place_id=document.place_id, event_id=document.event_id))
+    db_session.commit()
+    persist_agenda_items(db_session, catalog.id, document.event_id, [{"title": BUSINESS_TITLE}])
+    db_session.commit()
+    assert [row.title for row in catalog.agenda_items] == [BUSINESS_TITLE]
+
+
 @pytest.mark.parametrize("entrypoint", ["task", "task_wrapper", "worker", "maintenance"])
 def test_empty_cancellation_clears_previously_stored_rows(
     db_session: Session, monkeypatch: pytest.MonkeyPatch, entrypoint: str, stored_agenda: tuple[Catalog, Document],
 ) -> None:
     catalog, document = stored_agenda
+    document.page_count = 1
+    db_session.commit()
     search_client = MagicMock()
     search_client.index.return_value.delete_documents.return_value = SimpleNamespace(task_uid=41)
     search_client.wait_for_task.return_value = SimpleNamespace(status="succeeded", error=None)
@@ -204,17 +264,24 @@ def test_empty_cancellation_clears_previously_stored_rows(
 
 @pytest.mark.parametrize("proposed_items", [[], [{"title": " \n\t "}]])
 @pytest.mark.parametrize("entrypoint", ["task", "task_wrapper", "worker", "maintenance"])
-@pytest.mark.parametrize("source", ["No agenda", f"{NOTICE_HEADER}The next meeting will be announced.\nPage 1 of 2"])
+@pytest.mark.parametrize(("source", "page_count", "votes"), [
+    ("No agenda", None, None),
+    (f"{NOTICE_HEADER}The next meeting will be announced.\nPage 1 of 2", None, None),
+    (f"{NOTICE_HEADER}Page 1 of 1", 1, {"source": "manual"}),
+])
 def test_inconclusive_empty_extraction_preserves_existing_business(
     db_session: Session, monkeypatch: pytest.MonkeyPatch, entrypoint: str,
     stored_agenda: tuple[Catalog, Document], proposed_items: list[dict[str, object]], source: str,
+    page_count: int | None, votes: dict | None,
 ) -> None:
     catalog, document = stored_agenda
+    document.page_count = page_count
     catalog.content = source
     catalog.agenda_segmentation_status = "complete"
     catalog.agenda_segmentation_item_count = 1
     existing = db_session.query(AgendaItem).filter_by(catalog_id=catalog.id).one()
     existing.title = "Approve the bridge contract"
+    existing.votes = votes
     db_session.commit()
     original_id = existing.id
     local_ai = Mock(spec=AgendaExtractor)
@@ -244,6 +311,7 @@ def test_inconclusive_empty_extraction_preserves_existing_business(
     db_session.refresh(catalog)
     retained = db_session.query(AgendaItem).filter_by(catalog_id=catalog.id).one()
     assert (retained.id, retained.title) == (original_id, "Approve the bridge contract")
+    assert retained.votes == votes
     assert catalog.agenda_items_hash == "stale-hash"
     if entrypoint in {"task_wrapper", "worker"}:
         assert catalog.agenda_segmentation_status == "failed"
