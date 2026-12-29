@@ -2,6 +2,7 @@ from sqlalchemy import create_engine
 from sqlalchemy import Column, Boolean, String, Integer, Date, DateTime, func
 from sqlalchemy.orm import DeclarativeBase
 from council_crawler import settings
+from pipeline.model_runtime import database_url_with_driver
 
 # Modern SQLAlchemy 2.0 style: Subclassing DeclarativeBase.
 class Base(DeclarativeBase):
@@ -13,7 +14,7 @@ def db_connect():
     Connect using STORAGE_ENGINE from settings.py
     Returns sqlalchemy engine
     """
-    return create_engine(settings.STORAGE_ENGINE)
+    return create_engine(database_url_with_driver(settings.STORAGE_ENGINE))
 
 
 def create_tables(engine):

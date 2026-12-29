@@ -11,6 +11,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import Engine, create_engine, event, inspect, text
 
+from pipeline.model_runtime import database_url_with_driver
+
 
 LEGACY_UTC_WALL_CLOCK = datetime(2024, 2, 3, 4, 5, 6, 789012)
 NON_UTC_SESSION_TIMEZONE = "America/Los_Angeles"
@@ -27,10 +29,19 @@ def _migration_module() -> ModuleType:
     return importlib.import_module("pipeline.migrate_v10")
 
 
+def test_timestamp_migration_uses_installed_postgres_driver(monkeypatch):
+    monkeypatch.setenv(POSTGRES_TEST_URL_ENV, "postgresql://localhost/test")
+    engine = create_engine(_postgres_test_url())
+    try:
+        assert engine.driver == "psycopg2"
+    finally:
+        engine.dispose()
+
+
 def _postgres_test_url() -> str:
     postgres_test_url = os.getenv(POSTGRES_TEST_URL_ENV)
     if postgres_test_url:
-        return postgres_test_url
+        return database_url_with_driver(postgres_test_url)
     if os.getenv("CI", "").lower() == "true":
         pytest.fail(f"{POSTGRES_TEST_URL_ENV} is required in CI")
     pytest.skip(f"{POSTGRES_TEST_URL_ENV} is not configured")

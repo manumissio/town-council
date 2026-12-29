@@ -24,6 +24,17 @@ from council_crawler.utils import url_to_md5
 from pipeline.model_runtime import DATABASE_URL_MISSING_ERROR
 
 
+def test_crawler_uses_psycopg2_for_plain_postgresql_urls(monkeypatch):
+    from council_crawler import models, settings
+
+    monkeypatch.setattr(settings, "STORAGE_ENGINE", "postgresql://localhost/test")
+    engine = models.db_connect()
+    try:
+        assert engine.driver == "psycopg2"
+    finally:
+        engine.dispose()
+
+
 def _response(url: str, body: str) -> HtmlResponse:
     return HtmlResponse(url=url, body=body, encoding="utf-8")
 

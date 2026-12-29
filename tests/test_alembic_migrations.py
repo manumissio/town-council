@@ -24,6 +24,7 @@ from pipeline.db_schema_contracts import (
     compare_schema_contracts,
     format_schema_differences,
 )
+from pipeline.model_runtime import database_url_with_driver
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,10 +100,15 @@ def _roster_migration_module() -> ModuleType:
 def _postgres_test_url() -> URL:
     postgres_test_url = os.getenv(POSTGRES_TEST_URL_ENV)
     if postgres_test_url:
-        return make_url(postgres_test_url)
+        return make_url(database_url_with_driver(postgres_test_url))
     if os.getenv("CI", "").lower() == "true":
         pytest.fail(f"{POSTGRES_TEST_URL_ENV} is required in CI")
     pytest.skip(f"{POSTGRES_TEST_URL_ENV} is not configured")
+
+
+def test_migration_test_url_uses_installed_postgres_driver(monkeypatch):
+    monkeypatch.setenv(POSTGRES_TEST_URL_ENV, "postgresql://localhost/test")
+    assert _postgres_test_url().drivername == "postgresql+psycopg2"
 
 
 def _quote_database_name(engine: Engine, database_name: str) -> str:

@@ -20,6 +20,13 @@ DATABASE_URL_MISSING_ERROR: Final = "DATABASE_URL is not set. Configure it expli
 CreateEngineCallable = Callable[..., Engine]
 
 
+def database_url_with_driver(url: str) -> str:
+    """Keep the installed psycopg2 driver for URLs that rely on the pre-2.1 default."""
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 def db_connect_with(create_engine_callable: CreateEngineCallable) -> Engine:
     """
     Build a SQLAlchemy engine from the explicit DATABASE_URL contract.
@@ -32,7 +39,7 @@ def db_connect_with(create_engine_callable: CreateEngineCallable) -> Engine:
 
     if database_url and database_url.startswith(POSTGRESQL_SCHEME):
         return create_engine_callable(
-            database_url,
+            database_url_with_driver(database_url),
             pool_size=POSTGRESQL_POOL_SIZE,
             max_overflow=POSTGRESQL_MAX_OVERFLOW,
             pool_timeout=POSTGRESQL_POOL_TIMEOUT,

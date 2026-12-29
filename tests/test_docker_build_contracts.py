@@ -28,7 +28,7 @@ SHARED_EXACT_CONSTRAINTS = {
     "psycopg2-binary": "2.9.13",
     "rapidfuzz": "3.14.6",
     "redis": "8.1.0",
-    "sqlalchemy": "2.0.54",
+    "sqlalchemy": "2.1.6",
     "uvicorn": "0.54.0",
 }
 
