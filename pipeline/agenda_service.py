@@ -3,7 +3,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Final, Protocol, Sequence, TypedDict
 
-from pipeline.agenda_extraction_pages import is_cancellation_only_notice
+from pipeline.agenda_extraction_pages import is_confirmed_single_page_cancellation
 from pipeline.agenda_verification_model_access import (
     AgendaCatalogRecord,
     AgendaItemRecord,
@@ -45,6 +45,7 @@ class AgendaItemPayload(TypedDict, total=False):
 def _check_replacement(
     catalog: AgendaCatalogRecord,
     existing: Sequence[AgendaItemRecord],
+    page_counts: set[int],
     items_data: Sequence[AgendaItemPayload] | None,
 ) -> None:
     if any(row.votes is not None or row.raw_history is not None or row.legistar_matter_id is not None for row in existing):
@@ -53,7 +54,7 @@ def _check_replacement(
         )
     if not existing or any((agenda.get("title") or "").strip() for agenda in items_data or ()):
         return
-    if not is_cancellation_only_notice(catalog.content or ""):
+    if not is_confirmed_single_page_cancellation(catalog.content or "", page_counts):
         raise AgendaReplacementInconclusiveError(INCONCLUSIVE_AGENDA_REPLACEMENT_ERROR)
 
 
@@ -77,7 +78,7 @@ def persist_agenda_items(
     existing = lock_agenda_items(session, catalog_id)
     if catalog is None or {owner for owner, _ in links} != {event_id} or any(row.event_id != event_id for row in existing):
         raise AgendaReplacementInconclusiveError("Agenda replacement requires one matching meeting.")
-    _check_replacement(catalog, existing, items_data)
+    _check_replacement(catalog, existing, {count for _, count in links if count is not None}, items_data)
     if existing:
         delete_inspected_agenda_items(session, catalog_id, existing)
 

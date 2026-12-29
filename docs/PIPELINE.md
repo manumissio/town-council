@@ -165,7 +165,12 @@ all document links and stored items point to the same meeting. If ownership is
 unclear or any item has votes, raw history, or a Legistar matter link, the
 refresh stops. Even a confirmed cancellation cannot erase that evidence.
 
-Only a cancellation notice can clear an existing agenda with an empty result.
+An empty or whitespace-only result can clear existing rows only for a
+cancellation notice with a document page count of one or a printed `Page 1 of 1`,
+and no conflicting page evidence. A lone `[PAGE 1]` marker is not enough:
+older extractions could omit unreadable attachments. New extractions keep
+blank page markers when another page has text.
+
 When replacement stops, the stored rows and their hash stay intact.
 The existing task wrapper may record that
 failed attempt and retry; it does not mark the catalog empty or remove its old

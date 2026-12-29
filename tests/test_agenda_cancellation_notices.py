@@ -16,6 +16,7 @@ from pipeline.agenda_extraction_fallback import run_agenda_extraction_pipeline
 from pipeline.agenda_resolver import resolve_agenda_items
 from pipeline.agenda_resolver_contracts import AgendaExtractor
 from pipeline.agenda_service import AgendaReplacementInconclusiveError, persist_agenda_items
+from pipeline.extractor import inject_page_markers
 from pipeline import agenda_segmentation_maintenance, agenda_worker, indexer, llm, task_runtime, tasks
 from pipeline.models import AgendaItem, Catalog, Document, Event, Place
 from pipeline.task_agenda_segmentation import run_segment_agenda_task_family
@@ -226,6 +227,21 @@ def test_two_links_to_same_event_allow_refresh(db_session: Session, stored_agend
     assert [row.title for row in catalog.agenda_items] == [BUSINESS_TITLE]
 
 
+@pytest.mark.parametrize(("mode", "preamble"), [("formfeed", False), ("div_page", False), ("div_page", True)])
+def test_unreadable_attachment_prevents_clearing(
+    db_session: Session, stored_agenda: tuple[Catalog, Document], mode: str, preamble: bool,
+) -> None:
+    catalog, document = stored_agenda
+    notice = "MEETING CANCELED\nNOTICE OF CANCELLATION\nPage 1 of 1"
+    pages = [notice, "<p></p>"]
+    if mode == "div_page":
+        pages = [notice, "", ""] if preamble else ["", *pages]
+    catalog.content = inject_page_markers(pages, mode)
+    with pytest.raises(AgendaReplacementInconclusiveError):
+        persist_agenda_items(db_session, catalog.id, document.event_id, [])
+    assert catalog.agenda_items_hash == "stale-hash"
+
+
 @pytest.mark.parametrize("entrypoint", ["task", "task_wrapper", "worker", "maintenance"])
 def test_empty_cancellation_clears_previously_stored_rows(
     db_session: Session, monkeypatch: pytest.MonkeyPatch, entrypoint: str, stored_agenda: tuple[Catalog, Document],
@@ -266,7 +282,9 @@ def test_empty_cancellation_clears_previously_stored_rows(
 @pytest.mark.parametrize("entrypoint", ["task", "task_wrapper", "worker", "maintenance"])
 @pytest.mark.parametrize(("source", "page_count", "votes"), [
     ("No agenda", None, None),
+    (NOTICE_HEADER, None, None),
     (f"{NOTICE_HEADER}The next meeting will be announced.\nPage 1 of 2", None, None),
+    (f"{NOTICE_HEADER}Page 1 of 1", 2, None),
     (f"{NOTICE_HEADER}Page 1 of 1", 1, {"source": "manual"}),
 ])
 def test_inconclusive_empty_extraction_preserves_existing_business(

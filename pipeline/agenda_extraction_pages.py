@@ -27,6 +27,13 @@ _CANCELED_MEETING_HEADINGS = {"meeting canceled", "meeting cancelled"}
 _NOTICE_AGENDA_MASTHEADS = {"notice and agenda", "notice and agenda - final"}
 
 
+def is_confirmed_single_page_cancellation(text: str, page_counts: set[int]) -> bool:
+    # Older extractions could silently drop empty pages, leaving only [PAGE 1].
+    if page_counts and page_counts != {1}:
+        return False
+    return bool(page_counts or _PAGE_TOTAL_RE.search(text)) and is_cancellation_only_notice(text)
+
+
 def is_cancellation_only_notice(raw_text: str) -> bool:
     # Empty/OCR-less attachments still make a packet; text chunks discard them.
     page_markers = _page_markers(raw_text)

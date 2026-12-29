@@ -54,25 +54,20 @@ def inject_page_markers(pages: list[str], mode: str) -> str:
         clean = _strip_tags(pages[0]).strip()
         return f"[PAGE 1]\n{clean}".strip() if clean else ""
 
-    chunks: list[str] = []
+    preamble = ""
     if mode == "div_page":
         preamble = _strip_tags(pages[0]).strip()
-        if preamble:
-            chunks.append(preamble)
-        for page_num, page_text in enumerate(pages[1:], start=1):
-            clean_page = _strip_tags(page_text).strip()
-            if clean_page:
-                chunks.append(f"[PAGE {page_num}]\n{clean_page}")
-        return "\n\n".join(chunks).strip()
+        pages = pages[1:]
+    elif mode != "formfeed":
+        raise ValueError(f"Unknown page marker mode: {mode}")
 
-    if mode == "formfeed":
-        for page_num, page_text in enumerate(pages, start=1):
-            clean_page = _strip_tags(page_text).strip()
-            if clean_page:
-                chunks.append(f"[PAGE {page_num}]\n{clean_page}")
-        return "\n\n".join(chunks).strip()
-
-    raise ValueError(f"Unknown page marker mode: {mode}")
+    # An unreadable attachment still counts against a one-page cancellation notice.
+    cleaned = [_strip_tags(page).strip() for page in pages]
+    if not preamble and not any(cleaned):
+        return ""
+    chunks = [preamble] if preamble else []
+    chunks.extend(f"[PAGE {number}]\n{page}".rstrip() for number, page in enumerate(cleaned, 1))
+    return "\n\n".join(chunks)
 
 def is_safe_path(path):
     """
