@@ -1,5 +1,28 @@
 import os
 
+import pytest
+
+
+@pytest.mark.parametrize("threshold", [800, 15, 14])
+def test_only_source_text_counts_toward_ocr_threshold(mocker, tmp_path, threshold):
+    from pipeline import extractor
+
+    pdf = tmp_path / "packet.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fixture")
+    mocker.patch.dict(os.environ, {"DATA_DIR": str(tmp_path)})
+    packet = '<div class="page">Council packet</div>' + '<div class="page"></div>' * 99
+    mocker.patch("pipeline.extractor.parser.from_file", side_effect=[
+        {"content": packet}, {"content": "Scanned permit decision"},
+    ])
+
+    text = extractor.extract_text(str(pdf), ocr_fallback_enabled=True, min_chars_threshold=threshold)
+
+    if threshold > len("Council packet"):
+        assert "Scanned permit decision" in text
+    else:
+        assert "Council packet" in text
+        assert "[PAGE 100]" in text
+
 
 def test_extractor_ocr_fallback_disabled_does_not_retry_with_ocr(mocker, tmp_path):
     """

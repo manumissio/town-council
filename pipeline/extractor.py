@@ -24,6 +24,7 @@ TIKA_SERVER_ENDPOINT = os.getenv('TIKA_SERVER_ENDPOINT', 'http://tika:9998')
 EXTRACTION_RETRY_ATTEMPTS = 3
 OCR_STRATEGY_NO_OCR = "no_ocr"
 OCR_STRATEGY_OCR_ONLY = "ocr_only"
+PAGE_MARKER_LINE = re.compile(r"^\[PAGE \d+\]$", re.MULTILINE)
 
 logger = logging.getLogger(__name__)
 
@@ -197,15 +198,15 @@ def extract_text(file_path, *, ocr_fallback_enabled=None, min_chars_threshold=No
 
     # Fast path: try digital text layer only.
     no_ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_NO_OCR)
-    if no_ocr_text and len(no_ocr_text) >= min_chars_threshold:
+    # Empty scans contribute page markers but no readable digital text.
+    if not ocr_fallback_enabled:
+        return postprocess_extracted_text(no_ocr_text)
+    digital_chars = sum(len(page.strip()) for page in PAGE_MARKER_LINE.split(no_ocr_text))
+    if no_ocr_text and digital_chars >= min_chars_threshold:
         return postprocess_extracted_text(no_ocr_text)
 
-    # Slow fallback: if enabled and the digital layer was empty/too short, retry with OCR.
-    if ocr_fallback_enabled:
-        ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_OCR_ONLY)
-        return postprocess_extracted_text(ocr_text or no_ocr_text)
-
-    return postprocess_extracted_text(no_ocr_text)
+    ocr_text = _tika_extract_with_strategy(OCR_STRATEGY_OCR_ONLY)
+    return postprocess_extracted_text(ocr_text or no_ocr_text)
 
 def extract_content():
     """
