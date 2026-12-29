@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-const NEXT_VERSION = "16.4.1";
+const NEXT_VERSION = "16.4.5";
 const PATCHED_SHARP_VERSION = "0.35.5";
 const PATCHED_SELECTOR_PARSER_VERSION = "6.1.5";
 const ROOT_DEPENDENCY_SECTIONS = [
