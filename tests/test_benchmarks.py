@@ -1,5 +1,4 @@
 import json
-import orjson
 import re
 
 # --------------------------------------------------------------------------
@@ -33,8 +32,3 @@ def test_benchmark_standard_json_serialization(benchmark):
     """Measures speed of standard Python json library."""
     data = {"hits": [{"id": i, "content": "text " * 100} for i in range(100)]}
     benchmark(json.dumps, data)
-
-def test_benchmark_orjson_serialization(benchmark):
-    """Measures speed of Rust-powered orjson library."""
-    data = {"hits": [{"id": i, "content": "text " * 100} for i in range(100)]}
-    benchmark(orjson.dumps, data)

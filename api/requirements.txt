@@ -10,7 +10,6 @@ celery
 httpx
 jinja2==3.1.6
 slowapi==0.1.10
-orjson==3.13.0
 redis
 prometheus-client
 beautifulsoup4

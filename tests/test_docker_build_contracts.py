@@ -568,11 +568,15 @@ def test_coverage_tooling_is_development_only():
     assert "pytest-cov==7.1.0" in development_requirements
 
 
+def test_api_does_not_require_orjson():
+    assert "orjson" not in _requirement_names(Path("api/requirements.txt"))
+
+
 def test_semantic_dependencies_live_outside_worker_runtime():
     runtime = Path("pipeline/requirements.txt").read_text(encoding="utf-8")
     semantic = Path("semantic_service/requirements.txt").read_text(encoding="utf-8")
 
-    for package in ("sentence-transformers==6.0.1", "faiss-cpu==1.15.0"):
+    for package in ("sentence-transformers==6.2.0", "transformers>=5.25.0", "faiss-cpu==1.15.0"):
         assert package not in runtime
         assert package in semantic
 
@@ -598,7 +602,9 @@ def test_worker_live_and_batch_requirements_split_table_stack_only():
         assert package not in core
         assert package in batch
 
-    for package in ("spacy==3.7.4", "pytextrank==3.3.0", "scikit-learn==1.5.0"):
+    assert "pytextrank" not in _requirement_names(Path("pipeline/requirements-batch.txt"))
+    assert "pytextrank" not in _requirement_names(Path("pipeline/requirements.txt"))
+    for package in ("spacy==3.7.4", "scikit-learn==1.5.0"):
         assert package not in core
         assert package in batch
 

@@ -3,7 +3,7 @@ import os
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session as SQLAlchemySession
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
@@ -27,7 +27,6 @@ logger = logging.getLogger("town-council-api")
 app = FastAPI(
     title="Town Council Search API", 
     description="Search and retrieve local government meeting minutes.",
-    default_response_class=ORJSONResponse,
     lifespan=lifespan,
 )
 
@@ -47,7 +46,7 @@ async def catch_exceptions_middleware(request: Request, call_next):
         return await call_next(request)
     except Exception as e:
         logger.error(f"Unhandled Exception: {str(e)}", exc_info=True)
-        return ORJSONResponse(
+        return JSONResponse(
             status_code=500,
             content={"detail": "Internal Server Error. Our team has been notified."}
         )
