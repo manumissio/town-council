@@ -29,6 +29,7 @@ VALID_OUTCOME_LABELS = {
 
 OUTCOME_SYNONYMS = {
     "approved": "passed",
+    "approved unanimously": "passed",
     "adopted": "passed",
     "carried": "passed",
     "accepted": "passed",

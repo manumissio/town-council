@@ -1,4 +1,5 @@
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,43 @@ def test_parse_vote_extraction_normalizes_synonyms():
     """
     parsed = parse_vote_extraction_response(raw)
     assert parsed.outcome_label == "passed"
+
+
+@pytest.mark.parametrize("label", ["not approved", "not adopted", "unapproved", "approved if amended", False, 0])
+def test_unsupported_vote_labels_are_not_outcomes(label):
+    raw = json.dumps({"outcome_label": label, "confidence": 0.96})
+    with pytest.raises(ValueError):
+        parse_vote_extraction_response(raw)
+
+
+@pytest.mark.parametrize("confidence", ['"NaN"', '"Infinity"', '"-inf"', "NaN", "Infinity", "-Infinity", "1e999"])
+def test_nonfinite_vote_confidence_is_rejected(confidence):
+    with pytest.raises(ValueError):
+        parse_vote_extraction_response('{"outcome_label":"approved","confidence":' + confidence + "}")
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("  APPROVED   unanimously ", "passed"),
+        ("did not pass", "failed"),
+        ("no-action", "no_action"),
+        ("received and filed", "no_action"),
+        ("unknown", "unknown"),
+        (None, "unknown"),
+        ("  ", "unknown"),
+    ],
+)
+def test_whole_vote_labels_keep_their_meaning(label, expected):
+    parsed = parse_vote_extraction_response(json.dumps({"outcome_label": label}))
+    assert parsed.outcome_label == expected
+
+
+@pytest.mark.parametrize(("confidence", "expected"), [(-0.1, 0.0), ("0.84", 0.84), (1.2, 1.0)])
+def test_finite_vote_confidence_is_bounded(confidence, expected):
+    parsed = parse_vote_extraction_response(json.dumps({"confidence": confidence}))
+    assert parsed.confidence == expected
+    assert parsed.outcome_label == "unknown"
 
 
 def test_parse_vote_extraction_rejects_impossible_tally():

@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from sqlalchemy.orm import sessionmaker
 
 from pipeline import indexer, llm, task_runtime, tasks
@@ -99,6 +100,89 @@ def _patch_meilisearch_client(mocker, *, failure: Exception | None = None) -> Ma
     )
     mocker.patch.object(indexer.meilisearch, "Client", return_value=search_client)
     return search_client
+
+
+@pytest.fixture
+def vote_extraction(mocker, db_session, shared_engine):
+    agenda_item = _seed_vote_catalog(db_session, catalog_id=99, include_agenda_item=True)
+    _patch_task_session(mocker, shared_engine)
+    provider = _patch_vote_provider(mocker)
+    _patch_meilisearch_client(mocker)
+    return agenda_item, provider
+
+
+@pytest.mark.parametrize(
+    ("label", "confidence"),
+    [
+        ("not approved", 0.96),
+        ("not adopted", 0.96),
+        ("not approved unanimously", 0.96),
+        (False, 0.96),
+        (0, 0.96),
+        ("approved", "NaN"),
+        ("passed", "Infinity"),
+        ("passed", "-Infinity"),
+        ("not adopted", "NaN"),
+        ("not approved", "Infinity"),
+    ],
+)
+def test_invalid_vote_cannot_replace_stored_evidence(vote_extraction, db_session, label, confidence):
+    agenda_item, provider = vote_extraction
+    prior_votes = {"source": "llm_extracted", "outcome_label": "failed", "confidence": 0.88}
+    agenda_item.result = "Failed"
+    agenda_item.votes = prior_votes
+    db_session.commit()
+    provider.generate_json.return_value = json.dumps(
+        {"outcome_label": label, "confidence": confidence, "yes_count": 5, "no_count": 0}
+    )
+
+    counters = tasks.extract_votes_task.run(agenda_item.catalog_id, force=True)
+
+    db_session.refresh(agenda_item)
+    assert agenda_item.result == "Failed"
+    assert agenda_item.votes == prior_votes
+    assert counters["failed_items"] == 1
+    assert counters["updated_items"] == 0
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [("approved unanimously", "Passed"), ("did not pass", "Failed"), ("unknown", "Unknown")],
+)
+def test_supported_vote_outcomes_retain_the_tally(vote_extraction, db_session, label, expected):
+    agenda_item, provider = vote_extraction
+    yes_count = 5 if expected == "Passed" else 1
+    provider.generate_json.return_value = json.dumps(
+        {"outcome_label": label, "confidence": 0.96, "yes_count": yes_count, "no_count": 5 - yes_count}
+    )
+
+    counters = tasks.extract_votes_task.run(agenda_item.catalog_id, force=True)
+
+    db_session.refresh(agenda_item)
+    assert counters["updated_items"] == 1
+    assert agenda_item.result == expected
+    assert agenda_item.votes["outcome_label"] == expected.lower()
+    assert agenda_item.votes["yes_count"] == yes_count
+
+
+@pytest.mark.parametrize("source", ["manual", "legistar"])
+def test_forced_vote_extraction_preserves_trusted_evidence(vote_extraction, db_session, source):
+    agenda_item, _ = vote_extraction
+    prior_votes = {"source": source, "outcome_label": "failed"}
+    agenda_item.votes = prior_votes
+    agenda_item.result = "Failed"
+    agenda_item.raw_history = "Original motion failed."
+    agenda_item.legistar_matter_id = 42
+    db_session.commit()
+
+    counters = tasks.extract_votes_task.run(agenda_item.catalog_id, force=True)
+
+    db_session.refresh(agenda_item)
+    assert counters["skip_reasons"] == {"trusted_source": 1}
+    assert agenda_item.result == "Failed"
+    assert agenda_item.votes == prior_votes
+    assert agenda_item.raw_history == "Original motion failed."
+    assert agenda_item.legistar_matter_id == 42
 
 
 def test_extract_votes_task_runs_and_returns_counters(mocker, db_session, shared_engine):
