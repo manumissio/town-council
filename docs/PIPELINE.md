@@ -1,6 +1,6 @@
 # Town Council Pipeline Guide
 
-Last updated: 2026-12-28
+Last updated: 2026-12-30
 
 ## 1) Purpose and Boundaries
 
@@ -147,6 +147,12 @@ authorization expose source records but no people-facing data.
 - `summarize`: writes summary outputs and source-hash linkage.
 - `topics`: writes topic outputs and source-hash linkage.
 - `votes`: runs vote extraction/update logic over agenda items.
+
+Vote extraction matches the whole outcome label. For example, "approved
+unanimously" means the motion passed, but "not approved" is not a recognized
+label. An unsupported label or a nonfinite confidence value fails that item
+without replacing its stored vote. An explicit `unknown` can still carry a
+tally. Even a forced run skips votes marked `manual` or `legistar`.
 
 Agenda cleanup excludes exact notice and procedural headings at candidate
 acceptance, without changing whole-page parser selection. A single-page source

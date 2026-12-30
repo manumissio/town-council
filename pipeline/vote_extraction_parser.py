@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import re
+import math
 
 from pipeline.vote_extraction_contracts import OUTCOME_SYNONYMS, VALID_OUTCOME_LABELS, VoteExtractionResult
 
@@ -10,21 +10,20 @@ CONFIDENCE_COERCION_ERRORS = (TypeError, ValueError)
 
 
 def normalize_outcome_label(value: object) -> str:
-    raw = str(value or "").strip().lower()
+    if value is None:
+        return "unknown"
+    if not isinstance(value, str):
+        raise ValueError("vote outcome must be text")
+    raw = " ".join(value.lower().replace("-", "_").split())
     if not raw:
         return "unknown"
-    raw = raw.replace("-", "_")
-    raw = re.sub(r"\s+", " ", raw)
-    if raw in VALID_OUTCOME_LABELS:
-        return raw
     if raw in OUTCOME_SYNONYMS:
         return OUTCOME_SYNONYMS[raw]
-    if raw.replace(" ", "_") in VALID_OUTCOME_LABELS:
-        return raw.replace(" ", "_")
-    for synonym, normalized in OUTCOME_SYNONYMS.items():
-        if synonym in raw:
-            return normalized
-    return "unknown"
+    label = raw.replace(" ", "_")
+    if label in VALID_OUTCOME_LABELS:
+        return label
+    # An explicit unknown can carry a tally. An unrecognized phrase must not overwrite a vote.
+    raise ValueError("unsupported vote outcome")
 
 
 def extract_first_json_object(text: str) -> str:
@@ -100,6 +99,8 @@ def _coerced_confidence(confidence: object) -> float:
         confidence_value = float(confidence)
     except CONFIDENCE_COERCION_ERRORS:
         confidence_value = 0.0
+    if not math.isfinite(confidence_value):
+        raise ValueError("vote confidence must be finite")
     return max(0.0, min(1.0, confidence_value))
 
 
