@@ -12,7 +12,7 @@ sys.modules["llama_cpp"] = MagicMock()
 from pipeline import agenda_segmentation_maintenance
 from pipeline import agenda_summary_fallback
 from pipeline import agenda_summary_inputs
-from pipeline import indexer, llm as llm_module, semantic_tasks, task_runtime
+from pipeline import indexer, llm as llm_module, task_runtime
 from pipeline import task_summary_generation
 from pipeline.inference_provider_contract import (
     InferenceProvider,
@@ -114,11 +114,12 @@ def _install_summary_boundaries(mocker, db_session, summary_provider):
     )
     mocker.patch.object(indexer.meilisearch, "Client", return_value=meili_client)
     enqueued_catalog_ids: list[int] = []
-    mocker.patch.object(
-        semantic_tasks.embed_catalog_task,
-        "delay",
-        side_effect=enqueued_catalog_ids.append,
-    )
+
+    def capture_dispatch(name: str, args: tuple[int], *_args: object, **_options: object) -> None:
+        assert name == "semantic.embed_catalog"
+        enqueued_catalog_ids.append(args[0])
+
+    mocker.patch("api.task_dispatch.celery_app.send_task", side_effect=capture_dispatch)
     return indexed_document_batches, enqueued_catalog_ids
 
 
@@ -128,6 +129,73 @@ def _minutes_content() -> str:
         "transportation priorities after public comment and staff recommendations. "
         "The council requested a follow-up report for the next meeting."
     )
+
+
+@pytest.mark.parametrize(
+    ("headline", "expected_lead"),
+    [
+        ("Traffic safety near schools.", "Traffic safety near schools."),
+        ("Council approved a billion dollar stadium.", "Extracted 2 items from the document."),
+        ("", "Extracted 2 items from the document."),
+    ],
+)
+def test_agenda_brief_needs_a_supported_headline(db_session, mocker, headline: str, expected_lead: str) -> None:
+    catalog = _seed_summary_catalog(
+        db_session,
+        category="agenda",
+        content="Traffic safety agenda",
+        agenda_items=[
+            ("School crossings", "Review traffic safety near schools and fund crossing improvements.", ""),
+            ("Bike lanes", "Consider bike lanes to protect students. The construction date is unknown.", ""),
+        ],
+    )
+    provider = MagicMock(spec=InferenceProvider)
+    provider.summarize_agenda_items.return_value = (
+        f"BLUF: {headline}\n"
+        "Why this matters:\n"
+        "- Traffic safety near schools protects students.\n"
+        "Top actions:\n"
+        "- Fund crossing improvements near schools.\n"
+        "- Consider bike lanes to protect students.\n"
+        "Potential impacts:\n"
+        "- Crossing improvements protect students.\n"
+        "Unknowns:\n"
+        "- The construction date is unknown."
+    )
+    _install_summary_boundaries(mocker, db_session, provider)
+
+    outcome = task_summary_generation.generate_catalog_summary(db_session, catalog.id, force=True)
+
+    db_session.refresh(catalog)
+    assert outcome["status"] == "complete"
+    assert outcome["summary"] == catalog.summary
+    assert catalog.summary.splitlines()[0] == f"BLUF: {expected_lead}"
+    assert "stadium" not in catalog.summary.lower()
+    assert "bike lanes" in catalog.summary.lower()
+    assert catalog.agenda_items_hash
+    assert catalog.summary_source_hash == catalog.agenda_items_hash
+
+
+def test_unsupported_minutes_headline_cannot_replace_a_stored_summary(db_session, mocker) -> None:
+    catalog = _seed_summary_catalog(db_session, category="minutes", content=_minutes_content())
+    catalog.summary = "BLUF: Council reviewed the annual budget."
+    catalog.summary_source_hash = "previous-source"
+    db_session.commit()
+    provider = MagicMock(spec=InferenceProvider)
+    headline = "Council approved a billion dollar stadium."
+    provider.summarize_text.return_value = f"BLUF: {headline}\n- Members approved transportation priorities."
+    indexed_batches, enqueued_ids = _install_summary_boundaries(mocker, db_session, provider)
+
+    outcome = task_summary_generation.generate_catalog_summary(db_session, catalog.id, force=True)
+
+    db_session.refresh(catalog)
+    assert outcome["status"] == "blocked_ungrounded"
+    assert outcome["unsupported_claims"] == [headline]
+    assert outcome["summary"] is None
+    assert catalog.summary == "BLUF: Council reviewed the annual budget."
+    assert catalog.summary_source_hash == "previous-source"
+    assert indexed_batches == []
+    assert enqueued_ids == []
 
 
 def test_agenda_summary_generation_uses_structured_items_and_persists_hashes(
@@ -359,7 +427,7 @@ def test_maintenance_minutes_summary_uses_provider_and_persists_freshness(
     assert summary_result["completion_mode"] == "llm"
     db_session.expire_all()
     refreshed = db_session.get(Catalog, catalog.id)
-    assert refreshed.summary.startswith("BLUF:")
+    assert refreshed.summary.splitlines()[0] == "BLUF: Council reviewed housing funding and the annual budget."
     assert refreshed.summary_source_hash == refreshed.content_hash
     assert "Council reviewed housing funding" in provider_prompts[0]
     assert enqueued_catalog_ids == [catalog.id]

@@ -38,6 +38,8 @@ _STOPWORDS = {
     "may",
     "might",
 }
+_MIN_CLAIM_CHARS = 5
+_CLAIM_PREFIX = re.compile(r"^[^A-Za-z0-9]+")
 _SECTION_HEADERS = {
     "why this matters:",
     "top actions:",
@@ -55,16 +57,19 @@ class GroundingResult:
     unsupported_claims: list[str]
 
 
+def _headline_text(line: str) -> str | None:
+    line = _CLAIM_PREFIX.sub("", line)
+    if line.lower().startswith("bluf:"):
+        return " ".join(line.partition(":")[2].split())
+    return None
+
+
 def extract_claim_lines(summary: str) -> list[str]:
     if not summary:
         return []
     lines = []
     for raw in summary.splitlines():
-        line = " ".join((raw or "").strip().split())
-        if not line:
-            continue
-        line = re.sub(r"^\s*[\*\-\u2022]+\s*", "", line).strip()
-        line = re.sub(r"^[^A-Za-z0-9]+", "", line).strip()
+        line = " ".join(_CLAIM_PREFIX.sub("", raw).split())
         if _is_non_claim_line(line):
             continue
         lines.append(line)
@@ -74,9 +79,10 @@ def extract_claim_lines(summary: str) -> list[str]:
 def _is_non_claim_line(line: str) -> bool:
     if not line:
         return True
+    headline = _headline_text(line)
+    if headline is not None:
+        return not headline
     lowered = line.lower()
-    if lowered.startswith("bluf:"):
-        return True
     if lowered in _SECTION_HEADERS:
         return True
     if lowered.endswith(":") and len(tokenize_summary_quality_text(lowered)) <= 6:
@@ -89,12 +95,12 @@ def _is_non_claim_line(line: str) -> bool:
         return True
     if lowered.startswith("summary of the meeting"):
         return True
-    return len(line) < 5
+    return len(line) < _MIN_CLAIM_CHARS
 
 
 def prune_unsupported_summary_lines(summary: str, source_text: str) -> tuple[str, int]:
     """
-    Remove unsupported claim lines while preserving BLUF/section structure.
+    Remove unsupported headlines and bullets while preserving section labels.
 
     Returns:
       (pruned_summary, removed_count)
@@ -112,13 +118,8 @@ def prune_unsupported_summary_lines(summary: str, source_text: str) -> tuple[str
     for raw in (summary or "").splitlines():
         line = (raw or "").rstrip()
         stripped = line.strip()
-        lowered = stripped.lower()
-        if not stripped or lowered.startswith("bluf:") or lowered in _SECTION_HEADERS:
-            kept_lines.append(line)
-            continue
-
         candidate = re.sub(r"^\s*[\*\-\u2022]+\s*", "", stripped).strip()
-        if not candidate:
+        if not candidate or stripped.lower() in _SECTION_HEADERS or _headline_text(candidate) == "":
             kept_lines.append(line)
             continue
         coverage = _claim_coverage(candidate, source_tokens, source_prefixes)
@@ -131,11 +132,15 @@ def prune_unsupported_summary_lines(summary: str, source_text: str) -> tuple[str
 
 
 def _claim_coverage(claim: str, source_tokens: set[str], source_prefixes: set[str]) -> float:
+    headline = _headline_text(claim)
+    if headline is not None and len(headline) < _MIN_CLAIM_CHARS:
+        return 0.0
     claim_tokens = [
-        token for token in tokenize_summary_quality_text(claim) if len(token) >= 3 and token not in _STOPWORDS
+        token for token in tokenize_summary_quality_text(headline or claim) if len(token) >= 3 and token not in _STOPWORDS
     ]
     if not claim_tokens:
-        return 1.0
+        # A headline needs source evidence even when it contains only stopwords.
+        return 0.0 if headline is not None else 1.0
     matched = 0
     for token in claim_tokens:
         if token in source_tokens:
@@ -150,13 +155,12 @@ def _claim_coverage(claim: str, source_tokens: set[str], source_prefixes: set[st
 def is_summary_grounded(summary: str, source_text: str) -> GroundingResult:
     claims = extract_claim_lines(summary)
     if not claims:
-        claims = _fallback_bluf_claims(summary)
-        if not claims:
-            return GroundingResult(is_grounded=False, coverage=0.0, unsupported_claims=["No summary claims found"])
+        return GroundingResult(is_grounded=False, coverage=0.0, unsupported_claims=["No summary claims found"])
 
     source_tokens = set(tokenize_summary_quality_text(source_text or ""))
     if not source_tokens:
-        return GroundingResult(is_grounded=False, coverage=0.0, unsupported_claims=claims[:3])
+        unsupported = [_headline_text(claim) or claim for claim in claims[:3]]
+        return GroundingResult(is_grounded=False, coverage=0.0, unsupported_claims=unsupported)
     source_prefixes = {tok[:5] for tok in source_tokens if len(tok) >= 5}
 
     claim_coverages = []
@@ -165,7 +169,7 @@ def is_summary_grounded(summary: str, source_text: str) -> GroundingResult:
         coverage = _claim_coverage(claim, source_tokens, source_prefixes)
         claim_coverages.append(coverage)
         if coverage < SUMMARY_GROUNDING_MIN_COVERAGE:
-            unsupported.append(claim)
+            unsupported.append(_headline_text(claim) or claim)
 
     avg_coverage = sum(claim_coverages) / len(claim_coverages)
     return GroundingResult(
@@ -173,12 +177,3 @@ def is_summary_grounded(summary: str, source_text: str) -> GroundingResult:
         coverage=avg_coverage,
         unsupported_claims=unsupported,
     )
-
-
-def _fallback_bluf_claims(summary: str) -> list[str]:
-    for raw in (summary or "").splitlines():
-        line = " ".join((raw or "").strip().split())
-        if line.lower().startswith("bluf:"):
-            bluf = line.split(":", 1)[1].strip()
-            return [bluf] if len(bluf) >= 5 else []
-    return []
