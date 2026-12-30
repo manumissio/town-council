@@ -29,6 +29,9 @@ def agenda_items_summary_is_too_short(text: str) -> bool:
     value = text.strip()
     if len(value) < MIN_RUNTIME_SUMMARY_CHARS:
         return True
+    first_line = value.splitlines()[0]
+    if not first_line.startswith("BLUF:") or not first_line.partition(":")[2].strip():
+        return True
     lower = value.lower()
     if any(section not in lower for section in REQUIRED_RUNTIME_SUMMARY_SECTIONS):
         return True

@@ -154,6 +154,13 @@ label. An unsupported label or a nonfinite confidence value fails that item
 without replacing its stored vote. An explicit `unknown` can still carry a
 tally. Even a forced run skips votes marked `manual` or `legistar`.
 
+The summary check compares the headline (`BLUF:`) and each claim with the
+source separately. A supported bullet cannot make up for an unsupported
+headline. If a generated agenda brief loses its headline, the pipeline builds
+the brief from the agenda items instead. For minutes, an unsupported headline
+returns `blocked_ungrounded` and leaves the previous summary and its source
+hash intact. Matching words can flag unrelated claims, not prove accuracy.
+
 Agenda cleanup excludes exact notice and procedural headings at candidate
 acceptance, without changing whole-page parser selection. A single-page source
 with both a standalone cancellation-notice heading and a meeting-canceled
