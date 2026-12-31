@@ -1,5 +1,5 @@
 beautifulsoup4==4.15.0
-celery==5.6.3
+celery==5.7.0
 fastapi==0.162.0
 httpx==0.28.1
 meilisearch==0.43.0
