@@ -78,11 +78,9 @@ function renderBlock(lines) {
   const allListLines = lines.every(isListLine);
   if (allListLines) {
     const items = lines
-      .map((line) => line.replace(/^([-*]|\d+[.)])\s+/, ""))
-      .filter(Boolean)
       .map((line) => `<li>${escapeHtml(line)}</li>`)
       .join("");
-    return `<ul class=\"list-disc pl-6 my-2 space-y-1\">${items}</ul>`;
+    return `<ul class=\"list-none pl-6 my-2 space-y-1\">${items}</ul>`;
   }
 
   // Join wrapped lines into readable paragraphs.
