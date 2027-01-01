@@ -153,6 +153,11 @@ unanimously" means the motion passed, but "not approved" is not a recognized
 label. An unsupported label or a nonfinite confidence value fails that item
 without replacing its stored vote. An explicit `unknown` can still carry a
 tally. Even a forced run skips votes marked `manual` or `legistar`.
+After segmentation, the agenda reloads saved rows to show the latest outcomes,
+vote sources and available counts. Missing vote details do not mean that no
+vote took place. Check the minutes. When requests overlap, only the latest
+one can update the rows, loading message or error. If a status refresh fails,
+the card still shows saved rows without a "Not generated yet" badge.
 
 The summary check compares the headline (`BLUF:`) and each claim with the
 source separately. A supported bullet cannot make up for an unsupported

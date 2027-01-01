@@ -22,7 +22,29 @@ const { renderFormattedExtractedText } = textFormatter;
 const AI_DISCLAIMER_TEXT = "AI-generated content may be incomplete or inaccurate. Verify against source documents.";
 const AGENDA_DISCLAIMER_TEXT = "Agenda items may be incomplete or inaccurate. Verify against the source document.";
 const RELATED_RECORD_RESPONSE_ERROR = "Related meetings response is unreadable.";
+const PORTAL_PLACEHOLDER = "Legistar agenda item";
+const VOTE_SOURCES = new Map([["manual", "Manual entry"], ["legistar", "Legistar"], ["llm_extracted", "AI-extracted"]]);
 const LEGACY_AGENDA_COUNT = /^BLUF: Agenda includes \d+ substantive items\.\s+Why this matters:\s+- The agenda indicates upcoming decisions with potential fiscal, policy, or procedural effects\./;
+
+function VoteDetails({ result, votes }) {
+  if (!result && !votes) return null;
+  const tallies = [
+    ["Yes", votes?.yes_count], ["No", votes?.no_count],
+    ["Abstain", votes?.abstain_count], ["Absent", votes?.absent_count],
+  ];
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
+      {result && <strong>Outcome: {result}</strong>}
+      <span>Vote source: {VOTE_SOURCES.get(votes?.source) || "Unknown"}</span>
+      {tallies.map(([label, count]) => Number.isInteger(count) && count >= 0 && (
+        <span key={label}>{label}: {count}</span>
+      ))}
+      {Array.isArray(votes) && votes.length > 0 && (
+        <span>{votes.length} vote {votes.length === 1 ? "entry" : "entries"}</span>
+      )}
+    </div>
+  );
+}
 
 function isReadableStatus(status, catalogId) {
   if (status.catalog_id !== undefined && status.catalog_id !== catalogId) return false;
@@ -63,6 +85,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const [viewMode, setViewMode] = useState("text"); // 'text', 'summary', 'agenda'
   
   const statusRequest = useRef(0);
+  const agendaRequest = useRef(0);
   const [canUseSearchSummary, setCanUseSearchSummary] = useState(true);
   const [topics, setTopics] = useState(hit.topics || []);
   const [summaryBlockReason, setSummaryBlockReason] = useState(null);
@@ -126,7 +149,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const summaryView = summaryDisplay(summary, summaryIsStale);
   const showSummaryDetails = summaryView.label === "Saved summary";
   const topicsNotGeneratedYet = (derivedStatus && derivedStatus.topics_not_generated_yet) || false;
-  const agendaNotGeneratedYet = (derivedStatus && derivedStatus.agenda_not_generated_yet) || false;
+  const agendaNotGeneratedYet = !agendaItems?.length && derivedStatus?.agenda_not_generated_yet === true;
   const effectiveSummaryBlockReason = (derivedStatus && derivedStatus.summary_blocked_reason) || summaryBlockReason;
   const missingSavedText = !canUseSearchSummary && !hasPairedSummary && !effectiveSummaryBlockReason
     && !summaryNotGeneratedYet && derivedStatus?.has_summary !== false;
@@ -279,6 +302,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const fetchAgendaItems = async (signal) => {
     signal ??= recordLifetimeRef.current?.signal;
     if (!hit.catalog_id || demoMode || signal?.aborted) return;
+    const request = ++agendaRequest.current;
     setIsLoadingAgendaItems(true);
     setAgendaLoadError(null);
     try {
@@ -287,14 +311,17 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
         signal,
       });
       const data = await readJsonResponse(res, "Load agenda items");
-      if (signal?.aborted) return;
-      setAgendaItems(Array.isArray(data.items) ? data.items : []);
+      if (signal?.aborted || request !== agendaRequest.current) return;
+      if (!Array.isArray(data.items) || (data.catalog_id !== undefined && data.catalog_id !== hit.catalog_id)) {
+        throw new Error("Saved agenda response is unreadable.");
+      }
+      setAgendaItems(data.items);
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || request !== agendaRequest.current) return;
       console.error("Failed to fetch agenda items", err);
       setAgendaLoadError(err instanceof Error ? err.message : "Failed to load agenda items.");
     } finally {
-      if (!signal?.aborted) setIsLoadingAgendaItems(false);
+      if (!signal?.aborted && request === agendaRequest.current) setIsLoadingAgendaItems(false);
     }
   };
 
@@ -447,22 +474,15 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
       const data = await readJsonResponse(res, "Segment agenda");
       if (signal?.aborted) return;
       
-      if (data.status === 'cached' && data.items) {
-        setAgendaItems(data.items);
-        setIsSegmenting(false);
-        // Refresh derived status so "Not generated yet" clears immediately after segmentation.
-        fetchDerivedStatus();
-        if (data.items.length === 0) fetchAgendaItems();
+      // Task rows are assembled before vote extraction. Read the same saved rows as a fresh visit.
+      const refreshSavedAgenda = async (_result, signal) => {
+        await Promise.all([fetchDerivedStatus(signal), fetchAgendaItems(signal)]);
+        if (!signal?.aborted) setIsSegmenting(false);
+      };
+      if (data.status === 'cached') {
+        await refreshSavedAgenda(data, signal);
       } else if (data.task_id) {
-        addPollStop(startTaskPolling(data.task_id, async (result, signal) => {
-          const items = result.items || [];
-          setAgendaItems(items);
-          setIsSegmenting(false);
-          // Segmentation creates AgendaItem rows; update derived status so badges stay in sync.
-          const agendaRefreshes = [fetchDerivedStatus(signal)];
-          if (items.length === 0) agendaRefreshes.push(fetchAgendaItems(signal));
-          await Promise.all(agendaRefreshes);
-        }, (error) => {
+        addPollStop(startTaskPolling(data.task_id, refreshSavedAgenda, (error) => {
           setAgendaActionError(error ? `Agenda segmentation failed: ${error}` : "Agenda segmentation failed.");
           setIsSegmenting(false);
         }));
@@ -536,7 +556,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
             <div className="flex items-center gap-2 mb-1">
                {isAgendaItem && (
                  <span className="bg-blue-600 text-white text-[9px] font-black uppercase tracking-tighter px-1.5 py-0.5 rounded flex items-center gap-1 shadow-sm">
-                   <Sparkles className="w-2.5 h-2.5" /> Agenda Item
+                   <Sparkles className="w-2.5 h-2.5" /> Agenda entry
                  </span>
                )}
                <h2 className="min-w-0 break-words text-xl font-bold text-gray-900 group-hover:text-blue-600 transition-colors leading-tight cursor-pointer" onClick={() => setIsExpanded(!isExpanded)}>
@@ -553,12 +573,10 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
               {isAgendaItem && (
                 <>
                   <span className="text-gray-400 italic">Part of: {hit.event_name}</span>
-                  {hit.classification && (
+                  {hit.classification && hit.classification !== "Agenda Item" && (
                     <span className="bg-purple-50 text-purple-600 px-2 py-0.5 rounded text-[10px] font-bold uppercase">{hit.classification}</span>
                   )}
-                  {hit.result && (
-                    <span className="bg-green-50 text-green-600 px-2 py-0.5 rounded text-[10px] font-bold uppercase">{hit.result}</span>
-                  )}
+                  <VoteDetails result={hit.result} votes={hit.votes} />
                 </>
               )}
               <span className="inline-flex items-center gap-1.5">
@@ -660,7 +678,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
               <p 
                 className="text-gray-600 text-sm leading-relaxed line-clamp-3"
                 dangerouslySetInnerHTML={{
-                  __html: DOMPurify.sanitize(hit._formatted?.description || hit.description || "No description available.")
+                  __html: hit.description === PORTAL_PLACEHOLDER ? "" : DOMPurify.sanitize(hit._formatted?.description || hit.description || "No description available.")
                 }}
               />
             ) : (
@@ -949,7 +967,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 text-indigo-700 font-bold text-[11px] uppercase tracking-widest">
                       <TableIcon className="w-4 h-4" />
-                      Segmented Agenda Items
+                      Agenda and meeting context
                       {agendaNotGeneratedYet && (
                         <span className="bg-slate-100 text-slate-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
                           Not generated yet
@@ -973,6 +991,12 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
                           <Info className="w-3.5 h-3.5 shrink-0 text-slate-500" />
                           <span>{AGENDA_DISCLAIMER_TEXT}</span>
                         </p>
+                        {agendaItems.every(item => item.meeting_context) && (
+                          <p className="mt-2 text-xs text-slate-700">Only meeting context was saved. Check Full Text or the source document for business items.</p>
+                        )}
+                        {agendaItems.some(item => !item.votes) && (
+                          <p className="mt-2 text-xs text-slate-700">Missing vote details do not mean there was no vote. Check the minutes or the source document.</p>
+                        )}
                       </div>
                     )}
                     {agendaItems && agendaItems.length > 0 ? (
@@ -981,27 +1005,22 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
                           <div key={i} className="p-4 bg-white border border-indigo-100 rounded-2xl shadow-sm hover:border-indigo-300 transition-colors group/item">
                             <div className="flex items-start gap-3">
                               <span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0">{item.order || i+1}</span>
-                              <div className="flex-1 space-y-1">
+                              <div className="min-w-0 flex-1 space-y-1 break-words">
+                                {item.meeting_context && <span className="text-xs font-semibold text-slate-600">Meeting context</span>}
                                 <div className="flex justify-between items-start">
                                   <h5 className="font-bold text-gray-900 text-sm leading-tight">{item.title}</h5>
                                 </div>
-                                <p className="text-xs text-gray-600 leading-relaxed">{item.description}</p>
-                                <p className="text-xs text-gray-500">{demoMode ? "Synthetic sample item" : item.source === "catalog_agenda_items" ? "Saved agenda item; verify against the source" : "Derived agenda item; verify against the source"}</p>
+                                {item.description !== PORTAL_PLACEHOLDER && (
+                                  <p className="text-xs text-gray-600 leading-relaxed">{item.description}</p>
+                                )}
+                                <p className="text-xs text-gray-500">{demoMode ? "Synthetic sample item" : item.meeting_context ? "Saved row; verify against the source" : item.source === "catalog_agenda_items" ? "Saved agenda item; verify against the source" : "Derived agenda item; verify against the source"}</p>
                                 {sourceUrl && Number.isInteger(item.page_number) && item.page_number > 0
                                   ? <span className="text-xs text-gray-500">Source page {item.page_number}; open the source document to verify.</span>
                                   : <span className="text-xs text-gray-500">{demoMode ? "No original source page in this sample" : "Source page unavailable"}</span>}
-                                {item.result && (
-                                  <p className="text-xs text-emerald-700 font-semibold">Vote: {item.result}</p>
+                                <VoteDetails result={item.result} votes={item.votes} />
+                                {!item.meeting_context && item.classification && (
+                                  <div className="pt-1 text-[10px] font-bold uppercase text-indigo-600">{item.classification}</div>
                                 )}
-                                {item.votes && Array.isArray(item.votes) && item.votes.length > 0 && (
-                                  <p className="text-xs text-emerald-700 font-semibold">
-                                    Votes: {item.votes.map((v) => `${v.member || "Member"} ${v.vote || ""}`.trim()).join(", ")}
-                                  </p>
-                                )}
-                                <div className="flex gap-2 pt-1">
-                                  {item.classification && <span className="text-[9px] font-black uppercase text-indigo-400">{item.classification}</span>}
-                                  {item.result && <span className="text-[9px] font-black uppercase text-green-500">• {item.result}</span>}
-                                </div>
                               </div>
                             </div>
                           </div>
