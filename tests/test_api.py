@@ -1170,6 +1170,7 @@ def test_derived_status_counts_stored_rows_instead_of_attempt_metadata(
 
     assert status_response.status_code == items_response.status_code == 200
     assert status_response.json()["agenda_items_count"] == row_count
+    assert status_response.json()["summary"] is None
     assert len(items_response.json()["items"]) == row_count
     assert status_response.json()["agenda_segmentation_item_count"] == attempt_count
     assert status_response.json()["agenda_segmentation_status"] == segmentation_status
@@ -1264,6 +1265,7 @@ def test_derived_status_marks_agenda_summary_stale_from_structured_items():
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["summary_is_stale"] is True
+        assert payload["summary"] == "agenda summary"
         assert payload["agenda_items_count"] == 1
         assert payload["agenda_segmentation_attempted_at"] == "2026-07-25T12:45:00+00:00"
     finally:
@@ -1311,6 +1313,7 @@ def test_derived_status_marks_empty_agenda_fallback_summary_fresh():
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["summary_is_stale"] is False
+        assert payload["summary"] == catalog.summary
         assert payload["summary_not_generated_yet"] is False
         assert payload["agenda_is_empty"] is True
         assert payload["agenda_items_count"] == 0

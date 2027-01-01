@@ -1,6 +1,6 @@
 # Town Council Pipeline Guide
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 ## 1) Purpose and Boundaries
 
@@ -160,6 +160,16 @@ headline. If a generated agenda brief loses its headline, the pipeline builds
 the brief from the agenda items instead. For minutes, an unsupported headline
 returns `blocked_ungrounded` and leaves the previous summary and its source
 hash intact. Matching words can flag unrelated claims, not prove accuracy.
+
+The expanded record reads the saved summary and its status together. It
+withholds outdated summaries and earlier summaries that counted headings as
+business. If generation returned a source excerpt instead, the card labels
+it as an excerpt and explains why. If a new summary fails the grounding check,
+the card explains the failure separately from any saved summary. After the
+server accepts a regeneration request, an old search result cannot confirm
+the new summary. If the refresh fails, the card keeps previously confirmed
+text or offers a retry. Full Text retains the original list numbers and
+bullets for comparison. These display rules do not rewrite records.
 
 Agenda cleanup excludes exact notice and procedural headings at candidate
 acceptance, without changing whole-page parser selection. A single-page source

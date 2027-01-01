@@ -22,6 +22,28 @@ const { renderFormattedExtractedText } = textFormatter;
 const AI_DISCLAIMER_TEXT = "AI-generated content may be incomplete or inaccurate. Verify against source documents.";
 const AGENDA_DISCLAIMER_TEXT = "Agenda items may be incomplete or inaccurate. Verify against the source document.";
 const RELATED_RECORD_RESPONSE_ERROR = "Related meetings response is unreadable.";
+const LEGACY_AGENDA_COUNT = /^BLUF: Agenda includes \d+ substantive items\.\s+Why this matters:\s+- The agenda indicates upcoming decisions with potential fiscal, policy, or procedural effects\./;
+
+function isReadableStatus(status, catalogId) {
+  if (status.catalog_id !== undefined && status.catalog_id !== catalogId) return false;
+  if (status.summary != null && typeof status.summary !== "string") return false;
+  if (status.summary_blocked_reason != null && typeof status.summary_blocked_reason !== "string") return false;
+  const flags = [status.has_summary, status.summary_is_stale, status.summary_not_generated_yet];
+  if (flags.some(flag => flag !== undefined && typeof flag !== "boolean")) return false;
+  return status.summary !== undefined || flags.some(flag => flag !== undefined)
+    || status.summary_blocked_reason || status.agenda_segmentation_status !== undefined
+    || typeof status.agenda_not_generated_yet === "boolean";
+}
+
+function summaryDisplay(text, stale) {
+  if (stale) return { label: "Outdated summary", text: "This summary is out of date. Check Full Text or regenerate the summary." };
+  if (LEGACY_AGENDA_COUNT.test(text)) {
+    return { label: "Earlier summary", text: "This earlier format can count headings as business. Check the source document or regenerate the summary." };
+  }
+  const fallback = text?.match(/\n- Source excerpt: (.+)\n[\s\S]*\nGeneration note: Deterministic fallback used because the local AI provider (.+)$/);
+  if (fallback) return { label: "Source excerpt", text: `The local AI provider ${fallback[2]}\n\n${fallback[1]}` };
+  return { label: "Saved summary", text };
+}
 
 /**
  * ResultCard Component
@@ -40,7 +62,8 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const [isExpanded, setIsExpanded] = useState(initiallyExpanded);
   const [viewMode, setViewMode] = useState("text"); // 'text', 'summary', 'agenda'
   
-  const [summary, setSummary] = useState(hit.summary);
+  const statusRequest = useRef(0);
+  const [canUseSearchSummary, setCanUseSearchSummary] = useState(true);
   const [topics, setTopics] = useState(hit.topics || []);
   const [summaryBlockReason, setSummaryBlockReason] = useState(null);
   const [topicsBlockReason, setTopicsBlockReason] = useState(null);
@@ -63,6 +86,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const [canonicalTextLoadError, setCanonicalTextLoadError] = useState(null);
   const [canonicalTextFetchFailed, setCanonicalTextFetchFailed] = useState(false);
   const [derivedStatus, setDerivedStatus] = useState(null);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [derivedStatusLoadError, setDerivedStatusLoadError] = useState(null);
   const [isLoadingRelated, setIsLoadingRelated] = useState(false);
   const [isReporting, setIsReporting] = useState(false);
@@ -88,12 +112,24 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   }, [fullTextSource]);
 
   const isAgendaItem = hit.result_type === 'agenda_item';
-  const summaryIsStale = (derivedStatus && derivedStatus.summary_is_stale) ?? hit.summary_is_stale ?? false;
+  const hasPairedSummary = derivedStatus?.summary !== undefined;
+  const summaryIsStale = derivedStatus?.summary_is_stale || (!hasPairedSummary && hit.summary_is_stale);
   const topicsIsStale = (derivedStatus && derivedStatus.topics_is_stale) ?? hit.topics_is_stale ?? false;
   const summaryNotGeneratedYet = (derivedStatus && derivedStatus.summary_not_generated_yet) || false;
+  // A search hit can predate a cancellation. The saved text and its status must travel together.
+  const awaitingStatus = hit.catalog_id && !demoMode && !hasPairedSummary
+    && (!derivedStatus || isCheckingStatus || derivedStatusLoadError);
+  const allowIndexedText = canUseSearchSummary && !awaitingStatus && !hasPairedSummary
+    && (demoMode || derivedStatus?.has_summary || derivedStatus?.summary_is_stale !== undefined)
+    && derivedStatus?.has_summary !== false && !summaryNotGeneratedYet && !derivedStatus?.summary_blocked_reason;
+  const summary = allowIndexedText ? hit.summary : derivedStatus?.summary;
+  const summaryView = summaryDisplay(summary, summaryIsStale);
+  const showSummaryDetails = summaryView.label === "Saved summary";
   const topicsNotGeneratedYet = (derivedStatus && derivedStatus.topics_not_generated_yet) || false;
   const agendaNotGeneratedYet = (derivedStatus && derivedStatus.agenda_not_generated_yet) || false;
   const effectiveSummaryBlockReason = (derivedStatus && derivedStatus.summary_blocked_reason) || summaryBlockReason;
+  const missingSavedText = !canUseSearchSummary && !hasPairedSummary && !effectiveSummaryBlockReason
+    && !summaryNotGeneratedYet && derivedStatus?.has_summary !== false;
   const effectiveTopicsBlockReason = (derivedStatus && derivedStatus.topics_blocked_reason) || topicsBlockReason;
   const summaryHasUnknowns = /\bunknowns:\b/i.test(summary || "");
   const summaryIsDeepBrief = /\bwhy this matters:\b/i.test(summary || "") && /\bdecision\/action requested:\b/i.test(summary || "");
@@ -195,6 +231,8 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
   const fetchDerivedStatus = async (signal) => {
     signal ??= recordLifetimeRef.current?.signal;
     if (!hit.catalog_id || signal?.aborted) return;
+    const request = ++statusRequest.current;
+    setIsCheckingStatus(true);
     setDerivedStatusLoadError(null);
     try {
       const res = await fetch(buildProtectedCatalogApiUrl(`/catalog/${hit.catalog_id}/derived_status`), {
@@ -202,12 +240,15 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
         signal,
       });
       const data = await readJsonResponse(res, "Load derived status");
-      if (signal?.aborted) return;
+      if (signal?.aborted || request !== statusRequest.current) return;
+      if (!isReadableStatus(data, hit.catalog_id)) throw new Error("Could not read this meeting's status.");
       setDerivedStatus(data);
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || request !== statusRequest.current) return;
       console.error("Failed to fetch derived status", err);
       setDerivedStatusLoadError(err instanceof Error ? err.message : "Failed to load derived status.");
+    } finally {
+      if (!signal?.aborted && request === statusRequest.current) setIsCheckingStatus(false);
     }
   };
 
@@ -296,24 +337,22 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
       });
       const data = await readJsonResponse(res, "Generate summary");
       if (signal?.aborted) return;
+      // A search hit predates this request. Only a saved summary can confirm the result.
+      setCanUseSearchSummary(false);
       
       if ((data.status === 'cached' || data.status === 'stale') && data.summary) {
-        setSummary(data.summary);
         setSummaryBlockReason(null);
         setIsGenerating(false);
         fetchDerivedStatus();
       } else if (data.status === "blocked_low_signal" || data.status === "blocked_ungrounded") {
-        setSummary(null);
         setSummaryBlockReason(data.reason || "Not enough extracted text to generate a reliable summary.");
         setIsGenerating(false);
         fetchDerivedStatus();
       } else if (data.task_id) {
         addPollStop(startTaskPolling(data.task_id, async (result, signal) => {
           if (result && (result.status === "blocked_low_signal" || result.status === "blocked_ungrounded")) {
-            setSummary(null);
             setSummaryBlockReason(result.reason || "Not enough extracted text to generate a reliable summary.");
           } else {
-            setSummary((result && result.summary) || null);
             setSummaryBlockReason(null);
           }
           setIsGenerating(false);
@@ -705,43 +744,47 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
                           </p>
                         </div>
                       )}
-		                    {summary ? (
+                    {awaitingStatus ? (
+                      <p role="status">{derivedStatusLoadError ? "Summary unavailable. Retry status to check the saved text." : "Checking saved summary..."}</p>
+                    ) : missingSavedText ? (
+                      <p role="status">Summary unavailable. <button className="underline" onClick={() => fetchDerivedStatus()}>Retry status</button></p>
+                    ) : summary ? (
 		                        <div className="space-y-4">
-		                        <div className="flex items-center gap-2">
-		                          <span className="bg-purple-100 text-purple-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">Saved summary</span>
+                            {summaryBlockReason && (
+                              <p role="status" className="text-sm text-amber-800">
+                                Summary not updated: {summaryBlockReason}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="bg-purple-100 text-purple-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">{summaryView.label}</span>
 		                          {summaryIsStale && (
-		                            <span className="bg-amber-100 text-amber-800 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm" title="The extracted text changed after this summary was generated.">
+		                            <span className="bg-amber-100 text-amber-800 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
 		                              Stale
 		                            </span>
 		                          )}
-                              {!summaryIsStale && (
-                                <span className="bg-green-100 text-green-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
+                              {showSummaryDetails && (
+                                <span className="bg-slate-100 text-slate-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
                                   Freshness unknown
                                 </span>
                               )}
-                              {summaryIsDeepBrief && (
+                              {showSummaryDetails && summaryIsDeepBrief && (
                                 <span className="bg-indigo-100 text-indigo-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
                                   Single-item deep brief
                                 </span>
                               )}
-                              {summaryHasUnknowns && (
+                              {showSummaryDetails && summaryHasUnknowns && (
                                 <span className="bg-slate-100 text-slate-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
                                   Unknowns present
                                 </span>
                               )}
-                              {summaryPartialLabel && (
+                              {showSummaryDetails && summaryPartialLabel && (
                                 <span className="bg-blue-100 text-blue-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
                                   {summaryPartialLabel}
                                 </span>
                               )}
-                              {summaryNotGeneratedYet && !summaryIsStale && !effectiveSummaryBlockReason && (
-                                <span className="bg-slate-100 text-slate-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">
-                                  Not generated yet
-                                </span>
-                              )}
 		                        </div>
 		                        <p className="text-gray-800 text-[15px] whitespace-pre-line leading-relaxed">
-		                          {summary}
+                              {summaryView.text}
 		                        </p>
 	                        <button
 	                          type="button"
@@ -780,7 +823,7 @@ export default function ResultCard({ hit, onTopicClick, onRelatedMeetingClick, i
                           </button>
                         </div>
                       </div>
-                    ) : hit.summary_extractive ? (
+                    ) : allowIndexedText && !summaryIsStale && hit.summary_extractive ? (
                       <div className="space-y-4">
                         <div className="flex items-center justify-between">
                           <span className="bg-indigo-100 text-indigo-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shadow-sm">Local Fast-Pass AI</span>
