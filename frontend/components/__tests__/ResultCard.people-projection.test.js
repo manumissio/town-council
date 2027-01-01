@@ -450,24 +450,32 @@ test("unmount aborts the re-extraction completion refresh", {
 
 const agendaScenarios = [
   {
-    name: "renders populated task agenda items",
+    name: "shows saved vote and meeting context after a populated task",
     taskItems: [{ order: 1, title: "Zoning appeal", description: "Public hearing" }],
-    refreshedItems: null,
+    refreshedItems: [
+      { order: 1, title: "Zoning appeal", votes: { source: "manual", absent_count: 2 } },
+      { order: 2, title: "Adjournment", meeting_context: true },
+    ],
     expectedTitle: "Zoning appeal",
-    expectedRefreshes: 0,
+  },
+  {
+    name: "a cached segmentation uses the saved row, not the shorter task response",
+    cached: true,
+    taskItems: [{ title: "Roll call" }],
+    refreshedItems: [{ title: "Roll call", meeting_context: true }],
+    expectedTitle: "Roll call",
   },
   {
     name: "refreshes stored agenda items after an empty task result",
     taskItems: [],
     refreshedItems: [{ order: 1, title: "Persisted agenda item", description: "Stored row" }],
     expectedTitle: "Persisted agenda item",
-    expectedRefreshes: 1,
   },
 ];
 
 for (const summaryScenario of [
   { name: "stale", summary: "Saved summary", status: { summary_is_stale: true }, expected: "Stale" },
-  { name: "partial", summary: "Summary covers first 2 of 5 agenda items", status: {}, expected: "Partial (2/5 items)" },
+  { name: "partial", summary: "Summary covers first 2 of 5 agenda items", status: { has_summary: true }, expected: "Partial (2/5 items)" },
   { name: "blocked", summary: null, status: { summary_blocked_reason: "Insufficient source text" }, expected: "Summary blocked" },
 ]) {
   test(`summary tab explains ${summaryScenario.name} content`, async testContext => {
@@ -485,6 +493,228 @@ for (const summaryScenario of [
     assert.ok(container.textContent.includes(summaryScenario.expected));
   });
 }
+
+async function openMeetingTab(testContext, tab, hit, reply) {
+  const ResultCard = compileResultCard(testContext);
+  const { restoreDom } = installDom();
+  testContext.mock.method(globalThis, "fetch", async requestUrl => {
+    const url = String(requestUrl);
+    if (url.endsWith("/content")) return jsonResponse({ content: "Source of record" });
+    return reply(url);
+  });
+  const container = document.getElementById("root");
+  const root = createRoot(container);
+  testContext.after(async () => { await act(async () => root.unmount()); restoreDom(); });
+  await act(async () => root.render(React.createElement(ResultCard, {
+    hit: { ...TEST_MEETING_HIT, ...hit }, initiallyExpanded: true,
+  })));
+  await act(async () => findButton(container, tab).click());
+  return container;
+}
+
+const oldCountSummary = [
+  "BLUF: Agenda includes 8 substantive items.", "Why this matters:",
+  "- The agenda indicates upcoming decisions with potential fiscal, policy, or procedural effects.",
+  "Top actions:", "- CALL TO ORDER",
+].join("\n");
+const timeoutSummary = [
+  "BLUF: Minutes document text is available, but the local AI provider timed out while generating the summary.",
+  "- Source excerpt: Minutes of the zoning meeting",
+  "- Review the extracted minutes for the authoritative meeting details.",
+  "Generation note: Deterministic fallback used because the local AI provider timed out while generating the summary.",
+].join("\n");
+const outdatedHit = { summary: "Indexed claim", summary_extractive: "Indexed excerpt" };
+
+for (const [scenario, status, expected, suppressed] of [
+  ["updated", { summary: "Approved a grant" }, /Approved a grant/, /Stale/],
+  ["removed", { summary: null }, /No summary yet/, /Saved summary/],
+  ["never generated", { has_summary: false, summary_not_generated_yet: true }, /Not generated yet/, /Saved summary/],
+  ["blocked on an older server", { summary_blocked_reason: "Insufficient text" }, /Summary blocked/, /Saved summary/],
+  ["stale", { summary: "Canceled meeting approved a grant", summary_is_stale: true }, /out of date/i, /approved a grant|Saved summary/],
+  ["old template", { summary: oldCountSummary }, /Earlier summary/, /substantive items|upcoming decisions|CALL TO ORDER/],
+  ["not the template", { summary: "BLUF: Agenda includes 8 substantive items.\nFunding the park." }, /Funding the park/, /Earlier summary/],
+  ["timeout", { summary: timeoutSummary }, /Source excerpt.*Minutes of the zoning meeting/s, /Saved summary/],
+]) {
+  test("summary does not repeat an indexed claim when " + scenario, async testContext => {
+    const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, () => jsonResponse(status));
+    assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt/);
+    assert.match(container.textContent, expected);
+    assert.doesNotMatch(container.textContent, suppressed);
+    if (scenario === "timeout") assert.match(container.textContent, /timed out/);
+  });
+}
+
+test("pending and failed status reads do not expose indexed text; retry uses saved text", async testContext => {
+  const pending = createDeferred();
+  let response = pending.promise;
+  const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, () => response);
+  assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|No summary yet/);
+  await act(async () => pending.resolve({ ok: false, status: 503, json: async () => ({ detail: "Unavailable" }) }));
+  assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|No summary yet/);
+  response = jsonResponse({ summary: "Saved meeting brief" });
+  await act(async () => findButton(container, "Retry status").click());
+  assert.match(container.textContent, /Saved meeting brief/);
+});
+
+test("a late status read cannot restore an earlier summary after re-extraction", async testContext => {
+  const earlier = createDeferred();
+  let status = earlier.promise;
+  const container = await openMeetingTab(testContext, "Full Text", outdatedHit, url => {
+    if (url.startsWith("/api/extract/")) return jsonResponse({ status: "cached" });
+    return status;
+  });
+  status = jsonResponse({ summary: "Replacement text" });
+  await act(async () => findButton(container, "Re-extract text").click());
+  await act(async () => findButton(container, "AI Summary").click());
+  await act(async () => earlier.resolve(jsonResponse({ summary: "Old text" })));
+  assert.match(container.textContent, /Replacement text/);
+  assert.doesNotMatch(container.textContent, /Old text|Indexed claim/);
+});
+
+test("a legacy status cannot make a stale search summary current", async testContext => {
+  const container = await openMeetingTab(testContext, "AI Summary", { ...outdatedHit, summary_is_stale: true },
+    () => jsonResponse({ has_summary: true, summary_is_stale: false }));
+  assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|Saved summary/);
+  assert.match(container.textContent, /out of date|unavailable/i);
+});
+
+for (const [name, response] of [
+  ["unreadable", { ok: true, status: 200, json: async () => { throw new SyntaxError("Invalid JSON"); } }],
+  ["empty", jsonResponse({})],
+  ["unrelated", jsonResponse({ note: "unavailable" })],
+  ["invalid stale flag", jsonResponse({ summary_is_stale: "no" })],
+  ["invalid presence flag", jsonResponse({ has_summary: "true", summary_is_stale: false })],
+  ["wrong record", jsonResponse({ catalog_id: 43, summary: "Other meeting" })],
+  ["invalid text", jsonResponse({ summary: ["Other meeting"] })],
+]) {
+  test(name + " status must not expose a summary from the search index", async testContext => {
+    const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, () => response);
+    assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|Other meeting|Saved summary/);
+    assert.ok(findButton(container, "Retry status"));
+  });
+}
+
+for (const queued of [false, true]) {
+  test((queued ? "queued" : "immediate") + " regeneration retires indexed text even if the status refresh fails", async testContext => {
+    const pending = createDeferred();
+    let status = jsonResponse({ summary_is_stale: false });
+    const completed = { status: "cached", summary: "Unconfirmed reply" };
+    const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, url => {
+      if (url.startsWith("/api/summarize/")) return jsonResponse(queued ? { task_id: "summary" } : completed);
+      if (url.includes("/tasks/summary")) return jsonResponse({ status: "complete", result: completed });
+      return status;
+    });
+    assert.match(container.textContent, /Indexed claim/);
+    status = pending.promise;
+    await act(async () => findButton(container, "Regenerate summary").click());
+    assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|Unconfirmed reply/);
+    await act(async () => pending.resolve({ ok: false, status: 503 }));
+    assert.ok(findButton(container, "Retry status"));
+    assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|Unconfirmed reply/);
+    status = jsonResponse({ summary: "New confirmed text" });
+    await act(async () => findButton(container, "Retry status").click());
+    assert.match(container.textContent, /New confirmed text/);
+  });
+
+  test((queued ? "queued" : "immediate") + " blocked regeneration explains why the saved summary remains", async testContext => {
+    const blocked = { status: "blocked_ungrounded", reason: "Not supported by this document." };
+    const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, url => {
+      if (url.startsWith("/api/summarize/")) return jsonResponse(queued ? { task_id: "summary" } : blocked);
+      if (url.includes("/tasks/summary")) return jsonResponse({ status: "complete", result: blocked });
+      return jsonResponse({ summary: "Original text" });
+    });
+    await act(async () => findButton(container, "Regenerate summary").click());
+    assert.match(container.textContent, /Original text/);
+    assert.match(container.textContent, /Not supported by this document/);
+    assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt/);
+  });
+}
+
+test("after regeneration a status without text cannot confirm the old index entry", async testContext => {
+  const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, url =>
+    url.startsWith("/api/summarize/") ? jsonResponse({ status: "cached", summary: "Unconfirmed reply" })
+      : jsonResponse({ has_summary: true, summary_is_stale: false }));
+  await act(async () => findButton(container, "Regenerate summary").click());
+  assert.match(container.textContent, /Summary unavailable/);
+  assert.ok(findButton(container, "Retry status"));
+  assert.doesNotMatch(container.textContent, /Indexed claim|Indexed excerpt|Unconfirmed reply|No summary yet/);
+});
+
+test("checking a regenerated summary does not discard the saved agenda status", async testContext => {
+  const pending = createDeferred();
+  let status = jsonResponse({ summary_is_stale: false, agenda_is_empty: true });
+  const container = await openMeetingTab(testContext, "AI Summary", { ...outdatedHit, agenda_items: [] }, url =>
+    url.startsWith("/api/summarize/") ? jsonResponse({ status: "cached", summary: "Unconfirmed reply" }) : status);
+  status = pending.promise;
+  await act(async () => findButton(container, "Regenerate summary").click());
+  await act(async () => findButton(container, "Structured Agenda").click());
+  assert.match(container.textContent, /No agenda items were found/);
+  await act(async () => pending.resolve(jsonResponse({ summary: "New saved text", agenda_is_empty: true })));
+});
+
+test("an unconfirmed task reply cannot replace a saved brief when its status refresh fails", async testContext => {
+  let status = jsonResponse({ summary: "Confirmed brief" });
+  const container = await openMeetingTab(testContext, "AI Summary", outdatedHit, url =>
+    url.startsWith("/api/summarize/") ? jsonResponse({ status: "stale", summary: "Obsolete task text" }) : status);
+  status = { ok: false, status: 503, json: async () => ({ detail: "Cannot refresh status" }) };
+  await act(async () => findButton(container, "Regenerate summary").click());
+  assert.match(container.textContent, /Confirmed brief/);
+  assert.match(container.textContent, /Retry status/);
+  assert.doesNotMatch(container.textContent, /Obsolete task text|Indexed claim/);
+});
+
+test("saved headings are context; business keeps its outcome, vote source and known counts", async testContext => {
+  const agenda_items = [
+    { title: "NEW BUSINESS", description: "Legistar agenda item", meeting_context: true },
+    { title: "Fund parks", result: "Passed", votes: { source: "manual", yes_count: 5, no_count: 0 } },
+    { title: "Buy land", result: "Failed", votes: { source: "legistar", abstain_count: 1, absent_count: 0 } },
+    { title: "Transit plan", votes: { source: "llm_extracted", no_count: -1, yes_count: "7" } },
+    { title: "Budget", votes: [{ member: "Unverified person", vote: "yes" }] },
+    { title: "Road repairs", result: "Continued", votes: { source: "unrecognized" } },
+  ].map(row => ({ ...row, classification: "Agenda Item", source: "catalog_agenda_items" }));
+  const container = await openMeetingTab(testContext, "Structured Agenda", { agenda_items }, () => jsonResponse({}));
+  const rows = Array.from(container.querySelectorAll("h5"), heading => heading.closest(".group\\/item").textContent);
+  assert.equal(rows.length, agenda_items.length);
+  assert.match(rows[0], /NEW BUSINESS/);
+  assert.match(rows[0], /Meeting context/);
+  assert.doesNotMatch(rows[0], /agenda item|Outcome:|Vote source:/i);
+  assert.match(rows[1], /Outcome: Passed.*Vote source: Manual entry.*Yes: 5.*No: 0/s);
+  assert.doesNotMatch(rows[1], /Abstain:|Absent:/);
+  assert.match(rows[2], /Outcome: Failed.*Vote source: Legistar.*Abstain: 1.*Absent: 0/s);
+  assert.match(rows[3], /Vote source: AI-extracted/);
+  assert.doesNotMatch(rows[3], /Outcome:|Yes:|No:/);
+  assert.match(rows[4], /Vote source: Unknown.*1 vote entry/s);
+  assert.doesNotMatch(rows[4], /Unverified person/);
+  assert.match(rows[5], /Outcome: Continued.*Vote source: Unknown/s);
+  assert.match(container.textContent, /missing vote details.+do not mean.+no vote/i);
+});
+
+test("headings alone do not imply that there was no business", async testContext => {
+  const agenda_items = [{ title: "ROLL CALL", description: "eAgenda section 2", meeting_context: true, source: "catalog_agenda_items" }];
+  const container = await openMeetingTab(testContext, "Structured Agenda", { agenda_items }, () => jsonResponse({}));
+  assert.match(container.textContent, /Only meeting context.+Full Text/s);
+  assert.match(container.textContent, /eAgenda section 2/);
+  assert.doesNotMatch(container.textContent, /No items found|Not generated yet/);
+});
+
+for (const response of [{}, { catalog_id: 43, items: [{ title: "Wrong agenda" }] }]) {
+  test("rejects " + (response.items ? "another meeting's" : "an unreadable") + " saved agenda", async testContext => {
+    const container = await openMeetingTab(testContext, "Structured Agenda", {}, url =>
+      jsonResponse(url.endsWith("/derived_status") ? { summary: null, agenda_is_empty: true } : response));
+    assert.match(container.textContent, /Agenda items unavailable/);
+    assert.doesNotMatch(container.textContent, /No agenda items were found|Wrong agenda/);
+    assert.ok(findButton(container, "Retry loading agenda"));
+  });
+}
+
+test("a search hit without row evidence is an agenda entry, not proof of business", testContext => {
+  const ResultCard = compileResultCard(testContext);
+  const hit = { ...TEST_MEETING_HIT, result_type: "agenda_item", title: "NEW BUSINESS",
+    classification: "Agenda Item", description: "Legistar agenda item" };
+  const markup = renderToStaticMarkup(React.createElement(ResultCard, { hit }));
+  assert.match(markup, /Agenda entry/);
+  assert.doesNotMatch(markup, /Agenda Item/i);
+});
 
 test("pending summary task displays processing and disables generation", async testContext => {
   const ResultCard = compileResultCard(testContext);
@@ -538,7 +768,7 @@ test("unmount before enqueue completes cannot start polling", async testContext 
   testContext.mock.method(globalThis, "fetch", async requestUrl => {
     const url = String(requestUrl);
     if (url.startsWith("/api/summarize/")) return enqueue.promise;
-    if (url.includes("derived_status")) return jsonResponse({ has_content: true });
+    if (url.includes("derived_status")) return jsonResponse({ has_content: true, has_summary: true });
     if (url.includes("/content")) return jsonResponse({ content: "Synthetic source" });
     unexpectedRequests.push(url);
     return jsonResponse({ status: "complete", result: {} });
@@ -578,6 +808,60 @@ for (const [segmentationStatus, expectedLabel] of [[null, "not been segmented ye
     dom.window.document.body.focus();
   });
 }
+
+test("a saved vote rules out the old empty badge even if the status refresh fails", async testContext => {
+  let status = jsonResponse({ agenda_not_generated_yet: true });
+  const container = await openMeetingTab(testContext, "Structured Agenda", { agenda_items: [] }, url => {
+    if (url.endsWith("/derived_status")) return status;
+    if (url.startsWith("/api/segment/")) return jsonResponse({ status: "cached" });
+    return jsonResponse({ items: [{ title: "Bridge repairs", votes: { source: "manual" } }] });
+  });
+  assert.match(container.textContent, /Not generated yet/);
+  status = { ok: false, status: 503, json: async () => ({ detail: "Cannot refresh status" }) };
+  await act(async () => findButton(container, "Retry Segmentation").click());
+  assert.match(container.textContent, /Bridge repairs.*Vote source: Manual entry/s);
+  assert.ok(findButton(container, "Retry status"));
+  assert.doesNotMatch(container.textContent, /Not generated yet/);
+});
+
+test("a late empty agenda cannot hide a saved vote after segmentation", async testContext => {
+  const first = createDeferred();
+  let agenda = first.promise;
+  const container = await openMeetingTab(testContext, "Structured Agenda", {}, url => {
+    if (url.endsWith("/agenda_items")) return agenda;
+    if (url.startsWith("/api/segment/")) return jsonResponse({ status: "cached" });
+    return jsonResponse({ agenda_segmentation_status: "complete", summary: null });
+  });
+  await act(async () => findButton(container, "Full Text").click());
+  agenda = jsonResponse({ items: [] });
+  await act(async () => findButton(container, "Structured Agenda").click());
+  agenda = jsonResponse({ items: [{
+    order: 1, title: "Bridge repairs", result: "Passed", votes: { source: "manual", absent_count: 2 },
+  }] });
+  await act(async () => findButton(container, "Retry Segmentation").click());
+  const savedVote = /Bridge repairs.*Outcome: Passed.*Manual entry.*Absent: 2/s;
+  assert.match(container.textContent, savedVote);
+  await act(async () => first.resolve(jsonResponse({ items: [] })));
+  assert.match(container.textContent, savedVote);
+  assert.doesNotMatch(container.textContent, /Agenda status unknown/);
+});
+
+test("a late agenda failure cannot interrupt a newer read", async testContext => {
+  const first = createDeferred();
+  const latest = createDeferred();
+  let agenda = first.promise;
+  const container = await openMeetingTab(testContext, "Structured Agenda", {}, url =>
+    url.endsWith("/agenda_items") ? agenda : jsonResponse({ summary: null }));
+  await act(async () => findButton(container, "Full Text").click());
+  agenda = latest.promise;
+  await act(async () => findButton(container, "Structured Agenda").click());
+  await act(async () => first.resolve({ ok: false, status: 503 }));
+  assert.match(container.textContent, /Loading structured agenda/);
+  assert.doesNotMatch(container.textContent, /Agenda items unavailable/);
+  await act(async () => latest.resolve(jsonResponse({ items: [{ title: "Transit plan" }] })));
+  assert.match(container.textContent, /Transit plan/);
+  assert.doesNotMatch(container.textContent, /Loading structured agenda|Load agenda items/);
+});
 
 test("agenda read retry restores saved items without starting segmentation", async testContext => {
   const ResultCard = compileResultCard(testContext);
@@ -696,21 +980,22 @@ for (const agendaScenario of agendaScenarios) {
   test(agendaScenario.name, { timeout: COMPONENT_INTERACTION_TIMEOUT_MS }, async (testContext) => {
     const ResultCard = compileResultCard(testContext);
     const { dom, restoreDom } = installDom();
-    let agendaRefreshes = 0;
-    let derivedStatusRefreshes = 0;
+    let segmented = false;
     testContext.mock.method(globalThis, "fetch", async (requestUrl) => {
       const url = String(requestUrl);
       if (url.includes("/derived_status")) {
-        derivedStatusRefreshes += 1;
-        return jsonResponse({});
+        return jsonResponse({ agenda_not_generated_yet: !segmented });
       }
       if (url.includes("/catalog/42/content")) return jsonResponse({ content: "initial text" });
-      if (url.startsWith("/api/segment/42")) return jsonResponse({ task_id: "task-agenda" });
+      if (url.startsWith("/api/segment/42")) {
+        segmented = true;
+        return jsonResponse(agendaScenario.cached
+          ? { status: "cached", items: agendaScenario.taskItems } : { task_id: "task-agenda" });
+      }
       if (url.includes("/tasks/task-agenda")) {
         return jsonResponse({ status: "complete", result: { items: agendaScenario.taskItems } });
       }
       if (url.includes("/catalog/42/agenda_items")) {
-        agendaRefreshes += 1;
         return jsonResponse({ items: agendaScenario.refreshedItems });
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -730,6 +1015,7 @@ for (const agendaScenario of agendaScenarios) {
       await flushAsyncWork();
     });
     await act(async () => findButton(container, "Structured Agenda").click());
+    assert.match(container.textContent, /Not generated yet/);
     await act(async () => {
       findButton(container, "Retry Segmentation").click();
       await flushAsyncWork();
@@ -737,7 +1023,8 @@ for (const agendaScenario of agendaScenarios) {
     });
 
     assert.match(container.textContent, new RegExp(agendaScenario.expectedTitle));
-    assert.equal(agendaRefreshes, agendaScenario.expectedRefreshes);
-    assert.equal(derivedStatusRefreshes, 2);
+    assert.doesNotMatch(container.textContent, /Not generated yet/);
+    if (agendaScenario.taskItems.length) assert.match(container.textContent, /Meeting context/);
+    if (agendaScenario.refreshedItems[0].votes) assert.match(container.textContent, /Vote source: Manual entry.*Absent: 2/s);
   });
 }

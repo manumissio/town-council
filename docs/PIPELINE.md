@@ -1,6 +1,6 @@
 # Town Council Pipeline Guide
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 ## 1) Purpose and Boundaries
 
@@ -153,6 +153,11 @@ unanimously" means the motion passed, but "not approved" is not a recognized
 label. An unsupported label or a nonfinite confidence value fails that item
 without replacing its stored vote. An explicit `unknown` can still carry a
 tally. Even a forced run skips votes marked `manual` or `legistar`.
+After segmentation, the agenda reloads saved rows to show the latest outcomes,
+vote sources and available counts. Missing vote details do not mean that no
+vote took place. Check the minutes. When requests overlap, only the latest
+one can update the rows, loading message or error. If a status refresh fails,
+the card still shows saved rows without a "Not generated yet" badge.
 
 The summary check compares the headline (`BLUF:`) and each claim with the
 source separately. A supported bullet cannot make up for an unsupported
@@ -160,6 +165,16 @@ headline. If a generated agenda brief loses its headline, the pipeline builds
 the brief from the agenda items instead. For minutes, an unsupported headline
 returns `blocked_ungrounded` and leaves the previous summary and its source
 hash intact. Matching words can flag unrelated claims, not prove accuracy.
+
+The expanded record reads the saved summary and its status together. It
+withholds outdated summaries and earlier summaries that counted headings as
+business. If generation returned a source excerpt instead, the card labels
+it as an excerpt and explains why. If a new summary fails the grounding check,
+the card explains the failure separately from any saved summary. After the
+server accepts a regeneration request, an old search result cannot confirm
+the new summary. If the refresh fails, the card keeps previously confirmed
+text or offers a retry. Full Text retains the original list numbers and
+bullets for comparison. These display rules do not rewrite records.
 
 Agenda cleanup excludes exact notice and procedural headings at candidate
 acceptance, without changing whole-page parser selection. A single-page source

@@ -49,6 +49,16 @@ def test_render_formatted_text_converts_markers_to_headers():
     assert "Item A" in html
 
 
+def test_full_text_preserves_source_list_markers_and_escapes_markup():
+    raw = "7. <Business>\n9) Next item\n- Attachment\n* Note"
+    html = _call_formatter("renderFormattedExtractedText", raw)
+    assert "<li>7. &lt;Business&gt;</li>" in html
+    assert "<li>9) Next item</li>" in html
+    assert "<li>- Attachment</li>" in html
+    assert "<li>* Note</li>" in html
+    assert "list-disc" not in html
+
+
 def test_render_formatted_text_handles_empty_input():
     html = _call_formatter("renderFormattedExtractedText", "")
     assert html == ""

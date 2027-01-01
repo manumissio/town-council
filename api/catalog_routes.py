@@ -184,6 +184,7 @@ def build_catalog_router(
             "has_content": has_content,
             "content_hash": content_hash,
             "has_summary": bool(catalog.summary),
+            "summary": catalog.summary,
             "summary_source_hash": catalog.summary_source_hash,
             "summary_is_stale": summary_is_stale,
             "summary_blocked_reason": summary_blocked_reason,
